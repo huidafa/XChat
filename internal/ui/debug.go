@@ -1237,6 +1237,94 @@ func (a *App) StartAutomation() {
 					logf("emoji-click: clicked cell %d at (%d,%d) input=%q open=%v", idx, c.X+c.Width/2, c.Y+c.Height/2, text, a.emojiOpen)
 				})
 				time.Sleep(220 * time.Millisecond)
+			case "chat-text-state":
+				// Developer smoke-test: log painted text bubbles and current selection.
+				a.mw.Synchronize(func() {
+					logf("chat-text-state: selMsg=%q anchor=%d start=%d end=%d dragging=%v regions=%d", a.selMsgID, a.selAnchor, a.selStart, a.selEnd, a.selDragging, len(a.chatTextRects))
+					for _, r := range a.chatTextRects {
+						logf("chat-text-state: msg=%s bubble=%d,%d,%d,%d text=%d,%d,%d,%d runes=%d", r.msgID, r.bubble.X, r.bubble.Y, r.bubble.Width, r.bubble.Height, r.rect.X, r.rect.Y, r.rect.Width, r.rect.Height, r.runes)
+					}
+					if m := a.msgByID[a.selMsgID]; m != nil && a.selStart < a.selEnd {
+						logf("chat-text-state: selected=%q", a.selectedText(m))
+					}
+				})
+				time.Sleep(80 * time.Millisecond)
+			case "chat-drag-select":
+				// Developer smoke-test: drag the left button over a text bubble
+				// from rune boundary <from> to <to> through real mouse messages.
+				// arg: "<msgID> <fromRune> <toRune>"
+				fields := strings.Fields(arg)
+				a.mw.Synchronize(func() {
+					if len(fields) != 3 {
+						logf("chat-drag-select: want '<msgID> <fromRune> <toRune>'")
+						return
+					}
+					msgID := fields[0]
+					from, to := 0, 0
+					_, _ = fmt.Sscanf(fields[1], "%d", &from)
+					_, _ = fmt.Sscanf(fields[2], "%d", &to)
+					var reg *chatTextRegion
+					for i := range a.chatTextRects {
+						if a.chatTextRects[i].msgID == msgID {
+							reg = &a.chatTextRects[i]
+							break
+						}
+					}
+					if reg == nil || reg.layout == nil {
+						logf("chat-drag-select: message %s has no painted text region", msgID)
+						return
+					}
+					x1, y1 := reg.layout.runePoint(from, reg.runes)
+					x2, y2 := reg.layout.runePoint(to, reg.runes)
+					sx, sy := reg.rect.X+x1, reg.rect.Y+y1
+					ex, ey := reg.rect.X+x2, reg.rect.Y+y2
+					if to > from {
+						sx++
+						ex--
+					} else if to < from {
+						sx--
+						ex++
+					}
+					sendMouseMsgLogical(a.chatView, win.WM_MOUSEMOVE, sx, sy, 0)
+					sendMouseMsgLogical(a.chatView, win.WM_LBUTTONDOWN, sx, sy, uintptr(win.MK_LBUTTON))
+					const steps = 4
+					for i := 1; i <= steps; i++ {
+						mx := sx + (ex-sx)*i/steps
+						my := sy + (ey-sy)*i/steps
+						sendMouseMsgLogical(a.chatView, win.WM_MOUSEMOVE, mx, my, uintptr(win.MK_LBUTTON))
+					}
+					sendMouseMsgLogical(a.chatView, win.WM_LBUTTONUP, ex, ey, 0)
+					logf("chat-drag-select: msg=%s from=%d to=%d at (%d,%d)->(%d,%d) sel=%d..%d msgSel=%q", msgID, from, to, sx, sy, ex, ey, a.selStart, a.selEnd, a.selMsgID)
+				})
+				time.Sleep(200 * time.Millisecond)
+			case "chat-double-click":
+				// Developer smoke-test: two real left clicks inside a text bubble
+				// within the double-click window select the whole message text.
+				// arg: "<msgID>"
+				msgIDArg := strings.TrimSpace(arg)
+				a.mw.Synchronize(func() {
+					var reg *chatTextRegion
+					for i := range a.chatTextRects {
+						if a.chatTextRects[i].msgID == msgIDArg {
+							reg = &a.chatTextRects[i]
+							break
+						}
+					}
+					if reg == nil || reg.layout == nil {
+						logf("chat-double-click: message %s has no painted text region", msgIDArg)
+						return
+					}
+					x, y := reg.layout.runePoint(0, reg.runes)
+					cx, cy := reg.rect.X+x+2, reg.rect.Y+y
+					for i := 0; i < 2; i++ {
+						sendMouseMsgLogical(a.chatView, win.WM_MOUSEMOVE, cx, cy, 0)
+						sendMouseMsgLogical(a.chatView, win.WM_LBUTTONDOWN, cx, cy, uintptr(win.MK_LBUTTON))
+						sendMouseMsgLogical(a.chatView, win.WM_LBUTTONUP, cx, cy, 0)
+						time.Sleep(60 * time.Millisecond)
+					}
+					logf("chat-double-click: msg=%s at (%d,%d) sel=%d..%d msgSel=%q", msgIDArg, cx, cy, a.selStart, a.selEnd, a.selMsgID)
+				})
+				time.Sleep(200 * time.Millisecond)
 			case "tray-context-menu-quit":
 				// Developer smoke-test: reproduce the REAL tray context-menu exit
 				// path (windowProc -> notifyIconWndProc -> TrackPopupMenuEx ->
@@ -1290,6 +1378,20 @@ func (a *App) StartAutomation() {
 			}
 		}
 	}()
+}
+
+// sendMouseMsgLogical delivers one raw mouse message at a logical (96-DPI)
+// coordinate with an explicit wParam button mask. Used only by the env-gated
+// automation smoke tests in debug.go.
+func sendMouseMsgLogical(w walk.Window, msg uint32, x, y int, wParam uintptr) {
+	if w == nil || w.Handle() == 0 {
+		return
+	}
+	scale := float64(w.DPI()) / 96.0
+	px := int(float64(x)*scale + 0.5)
+	py := int(float64(y)*scale + 0.5)
+	lp := uintptr(uint32(uint16(px)) | (uint32(uint16(py)) << 16))
+	win.SendMessage(w.Handle(), msg, wParam, lp)
 }
 
 // sendClickLogical delivers a left-button click at a logical (96-DPI) widget

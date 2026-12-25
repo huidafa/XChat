@@ -98,8 +98,8 @@ type App struct {
 	hoverAddSeed              bool
 	hoverInput                int // 0 none, 1 attach, 2 send, 3 shot, 4 emoji
 	hoverFileMsg              string
-	emojiOpen                 bool // composer emoji picker is showing
-	emojiHover                int  // hovered emoji cell index, -1 for none
+	emojiOpen                 bool           // composer emoji picker is showing
+	emojiHover                int            // hovered emoji cell index, -1 for none
 	contactProfileActionRect  walk.Rectangle // painted 发消息 button hit rect (chatView logical coords)
 	contactProfileActionHover bool
 	composerHidden            bool                // inputPane hidden while the contact book or empty 消息 placeholder fills the right side
@@ -113,36 +113,56 @@ type App struct {
 	chatViewportH             int
 	hitRegions                []chatHitRegion
 	chatMsgRects              []chatMsgRegion
-	chatMenu                  *chatMenuState // painted right-click menu for a chat message (撤回 / 删除)
-	convMenuOpen              bool
-	convMenuPeer              string
-	convMenuAction            string // "chat" (删除聊天记录) or "contact" (删除离线好友)
-	convMenuRect              walk.Rectangle
-	convMenuHover             bool
-	transfersActive           atomic.Bool
-	hiddenHintShown           bool
-	feiqStartupWarned         bool // 飞秋兼容启动失败提示已显示过
-	feiqStartupPromptShown    bool // 启动时是否开启飞秋兼容的询问已处理
-	quitting                  atomic.Bool
-	uiThreadID                uint32 // main UI thread id, used to post WM_QUIT reliably
-	onboardingOpen            bool
-	restartRequested          atomic.Bool         // saved default-port change: relaunch after Run returns
-	notifiedMsgs              map[string]struct{} // incoming message IDs already evaluated for quiet unread alerts
-	notifySeeded              bool                // initial history is silent; only later messages trigger alerts
-	notificationPeer          string              // peer to open when an informational balloon is clicked
-	notificationCount         int                 // system balloons attempted (automation diagnostics; chat messages use 0)
-	lastNotifyTitle           string
-	lastNotifyBody            string
-	trayBadgeIcon             *walk.Icon // red-dot variant of the tray icon
-	trayBadgeOn               bool       // whether the red-dot variant is currently displayed
-	trayBlinkActive           atomic.Bool // unread > 0: eventPump keeps toggling the tray icon
-	flashActive               bool
-	stopPump                  chan struct{}
-	stopOnce                  sync.Once
-	pumpDone                  chan struct{}
-	focusDone                 chan struct{}
-	quitWatchdogStop          chan struct{}
-	quitWatchdogOnce          sync.Once
+	chatTextRects             []chatTextRegion                // painted text bubbles (selection hit-testing)
+	chatLayoutCache           map[string]*chatTextLayoutCache // per-message text layout cache
+	// Text selection inside one chat message bubble (see chat_selection.go).
+	selMsgID               string
+	selAnchor              int
+	selStart               int
+	selEnd                 int
+	selDragging            bool
+	selDragMsgID           string
+	selDragLayout          *richTextLayout
+	selDragOrigin          walk.Rectangle
+	selDragRunes           int
+	selDragStartX          int
+	selDragStartY          int
+	selDragMoved           bool
+	selDragLink            *chatHitRegion
+	lastChatClickAt        time.Time
+	lastChatClickMsg       string
+	lastChatClickX         int
+	lastChatClickY         int
+	chatMenu               *chatMenuState // painted right-click menu for a chat message (撤回 / 删除)
+	convMenuOpen           bool
+	convMenuPeer           string
+	convMenuAction         string // "chat" (删除聊天记录) or "contact" (删除离线好友)
+	convMenuRect           walk.Rectangle
+	convMenuHover          bool
+	transfersActive        atomic.Bool
+	hiddenHintShown        bool
+	feiqStartupWarned      bool // 飞秋兼容启动失败提示已显示过
+	feiqStartupPromptShown bool // 启动时是否开启飞秋兼容的询问已处理
+	quitting               atomic.Bool
+	uiThreadID             uint32 // main UI thread id, used to post WM_QUIT reliably
+	onboardingOpen         bool
+	restartRequested       atomic.Bool         // saved default-port change: relaunch after Run returns
+	notifiedMsgs           map[string]struct{} // incoming message IDs already evaluated for quiet unread alerts
+	notifySeeded           bool                // initial history is silent; only later messages trigger alerts
+	notificationPeer       string              // peer to open when an informational balloon is clicked
+	notificationCount      int                 // system balloons attempted (automation diagnostics; chat messages use 0)
+	lastNotifyTitle        string
+	lastNotifyBody         string
+	trayBadgeIcon          *walk.Icon  // red-dot variant of the tray icon
+	trayBadgeOn            bool        // whether the red-dot variant is currently displayed
+	trayBlinkActive        atomic.Bool // unread > 0: eventPump keeps toggling the tray icon
+	flashActive            bool
+	stopPump               chan struct{}
+	stopOnce               sync.Once
+	pumpDone               chan struct{}
+	focusDone              chan struct{}
+	quitWatchdogStop       chan struct{}
+	quitWatchdogOnce       sync.Once
 }
 
 // Options are the optional application facts the UI shows in 关于 and the
@@ -951,6 +971,7 @@ func (a *App) refreshData(notify bool) {
 			a.contactProfileActionHover = false
 		}
 	}
+	a.syncChatSelection()
 	a.prunePendingAttachments()
 	a.syncComposerVisibility()
 	if a.chatMenu != nil {
@@ -1214,6 +1235,8 @@ func (a *App) selectPeer(peerID string) {
 	}
 	if a.selectedPeer != peerID {
 		a.closeEmojiPicker()
+		a.clearTextSelection()
+		a.resetChatClickTracking()
 		a.selectedPeer = peerID
 		a.chatStick = true
 		a.chatScrollTop = 0

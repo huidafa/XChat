@@ -25,6 +25,7 @@ type themeColors struct {
 	canvas, pane, field, fieldHi, hover, selBg, selLine, divider, hairline walk.Color
 
 	accent, accentHover, accentPressed, accentText, accentSoft, accentSofter, accentLine, accentWave walk.Color
+	textSel                                                                                          walk.Color
 
 	online, offline, danger, warning walk.Color
 
@@ -49,6 +50,7 @@ var darkPlus = themeColors{
 
 	accent: rgb(0x007ACC), accentHover: rgb(0x1C97EA), accentPressed: rgb(0x0068A8), accentText: rgb(0x3794FF),
 	accentSoft: rgb(0x153D57), accentSofter: rgb(0x1A2E3D), accentLine: rgb(0x1E5B7E), accentWave: rgb(0x3FA9E3),
+	textSel: rgb(0x2D6091),
 
 	online: rgb(0x89D185), offline: rgb(0x707070), danger: rgb(0xF14C4C), warning: rgb(0xCCA700),
 
@@ -70,6 +72,7 @@ var lightPlus = themeColors{
 
 	accent: rgb(0x007ACC), accentHover: rgb(0x006BB3), accentPressed: rgb(0x005A9C), accentText: rgb(0x0066B8),
 	accentSoft: rgb(0xDCEEFB), accentSofter: rgb(0xF1F8FD), accentLine: rgb(0xA9D2EE), accentWave: rgb(0x64ACE1),
+	textSel: rgb(0x9BCBFF),
 
 	online: rgb(0x388A34), offline: rgb(0x9C9C9C), danger: rgb(0xC72E0F), warning: rgb(0xBF8803),
 
@@ -108,6 +111,7 @@ var (
 	colAccentSofter  walk.Color
 	colAccentLine    walk.Color
 	colAccentWave    walk.Color
+	colTextSel       walk.Color
 	colOnline        walk.Color
 	colOffline       walk.Color
 	colDanger        walk.Color
@@ -156,6 +160,7 @@ func applyPalette(name string) {
 	colHover, colSelBg, colSelLine, colDivider, colHairline = t.hover, t.selBg, t.selLine, t.divider, t.hairline
 	colAccent, colAccentHover, colAccentPressed, colAccentText = t.accent, t.accentHover, t.accentPressed, t.accentText
 	colAccentSoft, colAccentSofter, colAccentLine, colAccentWave = t.accentSoft, t.accentSofter, t.accentLine, t.accentWave
+	colTextSel = t.textSel
 	colOnline, colOffline, colDanger, colWarning = t.online, t.offline, t.danger, t.warning
 	colRail, colRailHover, colRailActive, colRailText, colRailIcon = t.rail, t.railHover, t.railActive, t.railText, t.railIcon
 	colBubbleIn, colBubbleOut, colCardBorder, colCardBorderOut = t.bubbleIn, t.bubbleOut, t.cardBorder, t.cardBorderOut
