@@ -134,7 +134,8 @@ type App struct {
 	lastNotifyTitle           string
 	lastNotifyBody            string
 	trayBadgeIcon             *walk.Icon // red-dot variant of the tray icon
-	trayBadgeOn               bool
+	trayBadgeOn               bool       // whether the red-dot variant is currently displayed
+	trayBlinkActive           atomic.Bool // unread > 0: eventPump keeps toggling the tray icon
 	flashActive               bool
 	stopPump                  chan struct{}
 	stopOnce                  sync.Once
@@ -656,6 +657,7 @@ func (a *App) shutdown() {
 		a.shotThumbs.clear()
 	}
 	shotMainApp = nil
+	a.trayBlinkActive.Store(false)
 	a.stopOnce.Do(func() { close(a.stopPump) })
 	<-a.pumpDone
 	if a.focusDone != nil {
@@ -826,6 +828,8 @@ func (a *App) eventPump() {
 	defer close(a.pumpDone)
 	ticker := time.NewTicker(800 * time.Millisecond)
 	defer ticker.Stop()
+	blink := time.NewTicker(trayBlinkInterval)
+	defer blink.Stop()
 	for {
 		select {
 		case <-a.stopPump:
@@ -855,6 +859,15 @@ func (a *App) eventPump() {
 		case <-ticker.C:
 			if a.transfersActive.Load() && !a.quitting.Load() {
 				a.mw.Synchronize(func() { a.onCoreEvent(core.Event{Type: "tick"}) })
+			}
+		case <-blink.C:
+			// WeChat-style tray blink: while unread messages exist, alternate
+			// the notification-area icon between normal and red-dot variants.
+			if a.quitting.Load() {
+				return
+			}
+			if a.trayBlinkActive.Load() {
+				a.mw.Synchronize(a.toggleTrayBlink)
 			}
 		}
 	}
@@ -1010,9 +1023,9 @@ func (a *App) maybeNotify(messages []*model.ChatMessage) {
 	body := displayWidthTruncate(messagePreview(latest), 80)
 	// WeChat-PC-like quiet notification: never pop a Windows tray balloon /
 	// toast for chat messages. Unread state is already visible through the
-	// tray red-dot badge and the title / tooltip unread count (refreshData);
-	// here we only record diagnostics and flash the taskbar button when the
-	// window is visible but not in the foreground.
+	// blinking tray red-dot badge and the title / tooltip unread count
+	// (refreshData); here we only record diagnostics and flash the taskbar
+	// button when the window is visible but not in the foreground.
 	a.notificationPeer = ""
 	a.lastNotifyTitle, a.lastNotifyBody = title, body
 	a.startTaskbarFlash()

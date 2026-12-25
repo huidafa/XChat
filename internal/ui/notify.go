@@ -2,6 +2,7 @@ package ui
 
 import (
 	"log/slog"
+	"time"
 	"unsafe"
 
 	"github.com/lxn/walk"
@@ -11,14 +12,17 @@ import (
 	"qingchat/internal/model"
 )
 
-// notify.go implements the WeChat-like notification contract:
+// notify.go implements the WeChat-PC-like notification contract:
 //
 //   - a conversation is marked read only while its chat is actually visible in
 //     the foreground, non-minimised main window;
-//   - new messages that the user is not looking at stay unread and produce a
-//     tray red-dot badge, unread counts in title/tooltip, and a taskbar-button
-//     flash when the window is visible but not in front; chat messages never
-//     pop a Windows system notification balloon / toast;
+//   - while unread messages exist the tray icon blinks between the normal mark
+//     and its red-dot variant (the same alternating-icon flash WeChat uses
+//     after it is minimised to the notification area), with unread counts in
+//     the title/tooltip;
+//   - a new message flashes the taskbar button when the window is visible
+//     (on the taskbar or in the background) but not in the foreground;
+//   - chat messages never pop a Windows system notification balloon / toast;
 //   - clicking the tray icon restores the window from hidden-to-tray as well as
 //     from the taskbar-minimised state.
 
@@ -237,24 +241,55 @@ func pickNotification(messages []*model.ChatMessage, seen map[string]struct{}, k
 	return latest
 }
 
-// setTrayUnread swaps the notification-area icon between the normal mark and
-// the red-dot variant. Tooltip and window title counts are updated separately
-// in refreshData.
+// trayBlinkInterval is the WeChat-style unread blink cadence for the
+// notification-area icon (alternating normal / red-dot variants).
+var trayBlinkInterval = 500 * time.Millisecond
+
+// setTrayUnread drives the WeChat-style tray unread feedback: while unread
+// messages exist the tray icon blinks between the normal mark and the red-dot
+// variant (eventPump calls toggleTrayBlink every trayBlinkInterval); once
+// everything is read the icon settles back on the normal mark. The red dot is
+// shown immediately so the first new message is visible before the first
+// blink tick.
 func (a *App) setTrayUnread(unread bool) {
 	if a == nil || a.notify == nil {
 		return
 	}
 	want := unread && a.trayBadgeIcon != nil
-	if want == a.trayBadgeOn {
+	if want == a.trayBlinkActive.Load() {
+		return
+	}
+	a.trayBlinkActive.Store(want)
+	a.applyTrayIcon(want)
+}
+
+// applyTrayIcon selects the base or red-dot icon. Caller is on the UI thread.
+func (a *App) applyTrayIcon(unread bool) {
+	if a == nil || a.notify == nil {
+		return
+	}
+	if unread == a.trayBadgeOn {
 		return
 	}
 	var icon walk.Image = a.icon
-	if want {
+	if unread {
+		if a.trayBadgeIcon == nil {
+			return
+		}
 		icon = a.trayBadgeIcon
 	}
 	if err := a.notify.SetIcon(icon); err != nil {
 		slog.Warn("set tray unread icon failed", "err", err)
 		return
 	}
-	a.trayBadgeOn = want
+	a.trayBadgeOn = unread
+}
+
+// toggleTrayBlink advances one phase of the unread blink. It runs on the UI
+// thread from eventPump while trayBlinkActive is set.
+func (a *App) toggleTrayBlink() {
+	if a == nil || a.notify == nil || a.quitting.Load() || !a.trayBlinkActive.Load() {
+		return
+	}
+	a.applyTrayIcon(!a.trayBadgeOn)
 }

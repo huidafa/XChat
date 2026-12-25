@@ -320,10 +320,10 @@ func (a *App) StartAutomation() {
 					if a.notify != nil {
 						tip = a.notify.ToolTip()
 					}
-					logf("notify-state: visible=%v iconic=%v foreground=%v viewing=%v selected=%q unread=%d title=%q trayTip=%q trayBadge=%v flash=%v attempts=%d lastPeer=%q lastTitle=%q lastBody=%q",
+					logf("notify-state: visible=%v iconic=%v foreground=%v viewing=%v selected=%q unread=%d title=%q trayTip=%q trayBadge=%v trayBlink=%v flash=%v attempts=%d lastPeer=%q lastTitle=%q lastBody=%q",
 						a.mw.Visible(), win.IsIconic(hwnd), win.GetForegroundWindow() == hwnd,
 						a.viewingPeer(a.selectedPeer), selectedName, a.totalUnread(), a.mw.Title(), tip,
-						a.trayBadgeOn, a.flashActive, a.notificationCount, lastPeer,
+						a.trayBadgeOn, a.trayBlinkActive.Load(), a.flashActive, a.notificationCount, lastPeer,
 						a.lastNotifyTitle, a.lastNotifyBody)
 				})
 				time.Sleep(150 * time.Millisecond)

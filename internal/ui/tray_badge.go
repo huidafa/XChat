@@ -13,8 +13,9 @@ import (
 // dot stays readable at the 16–24 px tray sizes where a numeral would not.
 //
 // The badge is rendered once at startup into a fixed walk.Icon and swapped in
-// by App.setTrayUnread; the base icon remains untouched for the window title
-// bar and for the read state.
+// by App.setTrayUnread / App.toggleTrayBlink while unread messages blink the
+// tray icon (WeChat-style); the base icon remains untouched for the window
+// title bar and for the read state.
 
 const (
 	trayIconSize      = 64
