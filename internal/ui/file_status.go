@@ -14,7 +14,12 @@ type fileStatusUI struct {
 	ShowProgress bool
 	Progress     float64
 	Clickable    bool
-	Action       string // open, accept, retry_out, retry_in
+	Action       string // open_file, accept, retry_out, retry_in
+	// LinkText is a trailing blue action link (completed files only): clicking
+	// anywhere on the card opens the file, clicking only the link opens the
+	// containing folder in Explorer.
+	LinkText   string
+	LinkAction string
 }
 
 func percentOf(done, total int64) int {
@@ -77,7 +82,7 @@ func (a *App) fileStatus(m *model.ChatMessage) fileStatusUI {
 		case model.FileVerifying:
 			return fileStatusUI{Text: "已发出，等待对方确认…", Color: colTextSub}
 		case model.FileDone:
-			return fileStatusUI{Text: "已发送 · 点击打开文件位置", Color: colAccentText, Clickable: true, Action: "open"}
+			return fileStatusUI{Text: "已发送", Color: colTextMute, Clickable: true, Action: "open_file", LinkText: "点击打开文件位置", LinkAction: "open_location"}
 		case model.FileFailed:
 			return fileStatusUI{Text: "发送失败，点击重试", Color: colDanger, Clickable: true, Action: "retry_out"}
 		case model.FileCancelled:
@@ -105,7 +110,7 @@ func (a *App) fileStatus(m *model.ChatMessage) fileStatusUI {
 	case model.FileReceiving:
 		return fileStatusUI{Text: fmt.Sprintf("正在接收 %d%%", percentOf(f.Bytes, f.Size)), Color: colText, ShowProgress: true, Progress: progressRatio(f.Bytes, f.Size)}
 	case model.FileDone:
-		return fileStatusUI{Text: "已接收 · 点击打开文件位置", Color: colAccentText, Clickable: true, Action: "open"}
+		return fileStatusUI{Text: "已接收", Color: colTextMute, Clickable: true, Action: "open_file", LinkText: "点击打开文件位置", LinkAction: "open_location"}
 	case model.FileFailed:
 		return fileStatusUI{Text: "接收失败，点击重试", Color: colDanger, Clickable: true, Action: "retry_in"}
 	case model.FileCancelled:

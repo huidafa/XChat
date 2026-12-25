@@ -29,6 +29,12 @@ func (a *App) inputShotRect() walk.Rectangle {
 	return a.rect(34, inputRowY(b.Height)+2, 30, 30)
 }
 
+// inputEmojiRect is the emoji picker toggle right after the screenshot icon.
+func (a *App) inputEmojiRect() walk.Rectangle {
+	b := a.inputBar.ClientBounds()
+	return a.rect(68, inputRowY(b.Height)+2, 30, 30)
+}
+
 func (a *App) inputSendRect() walk.Rectangle {
 	b := a.inputBar.ClientBounds()
 	const w, h = 58, 30
@@ -91,6 +97,19 @@ func (a *App) paintInputBar(canvas *walk.Canvas, update walk.Rectangle) error {
 	}
 	drawText(canvas, glyphShot, a.fonts.icon, shotFg, srShot, tfCenter)
 
+	// Emoji picker toggle: same ghost icon treatment, highlighted while the
+	// picker sheet is open.
+	emojiEnabled := a.selectedPeer != ""
+	er := a.inputEmojiRect()
+	emojiFg := colAccentText
+	if !emojiEnabled {
+		emojiFg = colTextFaint
+	}
+	if emojiEnabled && (a.hoverInput == 4 || a.emojiOpen) {
+		fillRound(canvas, a.brush(colFieldHi), er.X, er.Y, er.Width, er.Height, 8)
+	}
+	drawText(canvas, glyphEmoji, a.fonts.icon, emojiFg, er, tfCenter)
+
 	// Primary send button.
 	sr := a.inputSendRect()
 	if a.inputSendEnabled() {
@@ -136,6 +155,8 @@ func (a *App) onInputBarMouseMove(x, y int, _ walk.MouseButton) {
 			hover = 1
 		} else if a.selectedPeer != "" && pointIn(a.inputShotRect(), lx, ly) {
 			hover = 3
+		} else if a.selectedPeer != "" && pointIn(a.inputEmojiRect(), lx, ly) {
+			hover = 4
 		} else if a.inputSendEnabled() && pointIn(a.inputSendRect(), lx, ly) {
 			hover = 2
 		}
@@ -158,6 +179,8 @@ func (a *App) onInputBarMouseMove(x, y int, _ walk.MouseButton) {
 		tip = "添加文件"
 	} else if pointIn(a.inputShotRect(), lx, ly) {
 		tip = a.shotHotkeyTooltip()
+	} else if pointIn(a.inputEmojiRect(), lx, ly) {
+		tip = "表情"
 	}
 	if tip != a.inputTooltip {
 		a.inputTooltip = tip
@@ -185,6 +208,10 @@ func (a *App) onInputBarMouseDown(x, y int, button walk.MouseButton) {
 	}
 	if pointIn(a.inputShotRect(), lx, ly) {
 		a.startScreenshotShot("button")
+		return
+	}
+	if pointIn(a.inputEmojiRect(), lx, ly) {
+		a.toggleEmojiPicker()
 		return
 	}
 	if pointIn(a.inputSendRect(), lx, ly) && a.inputSendEnabled() {

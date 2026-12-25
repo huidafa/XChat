@@ -96,8 +96,10 @@ type App struct {
 	avatarMenuOpen            bool
 	avatarMenuHover           int // 0 none, 1 profile, 2 exit
 	hoverAddSeed              bool
-	hoverInput                int // 0 none, 1 attach, 2 send
+	hoverInput                int // 0 none, 1 attach, 2 send, 3 shot, 4 emoji
 	hoverFileMsg              string
+	emojiOpen                 bool // composer emoji picker is showing
+	emojiHover                int  // hovered emoji cell index, -1 for none
 	contactProfileActionRect  walk.Rectangle // painted 发消息 button hit rect (chatView logical coords)
 	contactProfileActionHover bool
 	composerHidden            bool                // inputPane hidden while the contact book or empty 消息 placeholder fills the right side
@@ -424,11 +426,16 @@ func NewAppWithOptions(svc *core.Service, opts Options) (*App, error) {
 		a.closeChatMenu()
 		a.closeAvatarMenu()
 		a.closeConvRowMenu()
+		a.closeEmojiPicker()
 	})
 	a.convList.MouseWheel().Attach(a.onConvMouseWheel)
 	a.chatView.MouseWheel().Attach(a.onChatMouseWheel)
 	a.mw.KeyDown().Attach(func(key walk.Key) {
 		if key == walk.KeyEscape {
+			if a.emojiOpen {
+				a.closeEmojiPicker()
+				return
+			}
 			if a.avatarMenuOpen {
 				a.closeAvatarMenu()
 				return
@@ -452,6 +459,10 @@ func NewAppWithOptions(svc *core.Service, opts Options) (*App, error) {
 	escAction := walk.NewAction()
 	_ = escAction.SetShortcut(walk.Shortcut{Key: walk.KeyEscape})
 	escAction.Triggered().Attach(func() {
+		if a.emojiOpen {
+			a.closeEmojiPicker()
+			return
+		}
 		if a.avatarMenuOpen {
 			a.closeAvatarMenu()
 			return
@@ -910,6 +921,7 @@ func (a *App) refreshData(notify bool) {
 
 	if a.selectedPeer != "" {
 		if _, ok := a.peerByID[a.selectedPeer]; !ok {
+			a.closeEmojiPicker()
 			a.selectedPeer = ""
 			a.chatStick = true
 			a.chatScrollTop = 0
@@ -1188,6 +1200,7 @@ func (a *App) selectPeer(peerID string) {
 		return
 	}
 	if a.selectedPeer != peerID {
+		a.closeEmojiPicker()
 		a.selectedPeer = peerID
 		a.chatStick = true
 		a.chatScrollTop = 0

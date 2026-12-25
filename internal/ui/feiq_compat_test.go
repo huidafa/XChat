@@ -188,6 +188,44 @@ func TestApplyFeiqSnapshotMergesPeerMessagesAndBadge(t *testing.T) {
 	}
 }
 
+func TestApplyFeiqSnapshotPrefersXChatWhenSameIPOnline(t *testing.T) {
+	stub := &stubFeiqCompat{status: feiq.Status{Enabled: true}, snapshot: feiqTestSnapshot(true, "feiq")}
+	a := &App{feiq: stub}
+
+	// Same IP with an online XChat peer: the FeiQ duplicate stays hidden so
+	// the contact book shows only the XChat friend and chat runs over XChat.
+	xchatPeer := core.PeerView{ID: "xchat-peer-1", Name: "XChat好友", Addr: "10.22.111.26:24256", Online: true}
+	snap := core.Snapshot{Peers: []core.PeerView{xchatPeer}}
+	a.applyFeiqSnapshot(&snap)
+	if len(snap.Peers) != 1 || snap.Peers[0].ID != xchatPeer.ID {
+		t.Fatalf("peers with online XChat on same IP = %+v, want only the XChat peer", snap.Peers)
+	}
+	if got := a.peerBadge("feiq:10.22.111.26"); got != "" {
+		t.Fatalf("hidden FeiQ peer still carries badge %q", got)
+	}
+
+	// XChat offline for that address: FeiQ is the only online protocol, so its
+	// peer is shown again and handles the conversation.
+	offlineXChat := xchatPeer
+	offlineXChat.Online = false
+	snap = core.Snapshot{Peers: []core.PeerView{offlineXChat}}
+	a.applyFeiqSnapshot(&snap)
+	if len(snap.Peers) != 2 || snap.Peers[1].ID != "feiq:10.22.111.26" {
+		t.Fatalf("peers with XChat offline = %+v, want the FeiQ peer visible", snap.Peers)
+	}
+	if got := a.peerBadge("feiq:10.22.111.26"); got != "飞秋" {
+		t.Fatalf("visible FeiQ peer badge = %q, want 飞秋", got)
+	}
+
+	// Another IP with an online XChat peer does not hide this FeiQ peer.
+	other := core.PeerView{ID: "xchat-peer-2", Name: "别的同事", Addr: "10.22.111.99:24256", Online: true}
+	snap = core.Snapshot{Peers: []core.PeerView{other}}
+	a.applyFeiqSnapshot(&snap)
+	if len(snap.Peers) != 2 {
+		t.Fatalf("peers with online XChat on another IP = %+v, want both peers", snap.Peers)
+	}
+}
+
 func TestFeiqCompatRoutingHelpers(t *testing.T) {
 	svc, err := core.NewService(core.Options{DataDir: t.TempDir()})
 	if err != nil {

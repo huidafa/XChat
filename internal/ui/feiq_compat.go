@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 
 	"qingchat/internal/core"
@@ -53,6 +54,38 @@ func (a *App) feiqBadgeLabel(client string) string {
 	}
 }
 
+// peerAddrIP extracts the host part (normalized IP literal or lowercase host)
+// from a peer's "ip:port" address. It returns "" when addr is empty.
+func peerAddrIP(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = strings.Trim(addr, "[]")
+	}
+	host = strings.TrimSpace(host)
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return strings.ToLower(host)
+}
+
+// onlineXChatIPs collects the IPs that currently have an online XChat peer.
+func onlineXChatIPs(peers []core.PeerView) map[string]bool {
+	ips := make(map[string]bool)
+	for _, p := range peers {
+		if !p.Online {
+			continue
+		}
+		if ip := peerAddrIP(p.Addr); ip != "" {
+			ips[ip] = true
+		}
+	}
+	return ips
+}
+
 // applyFeiqSnapshot merges the optional compatibility channel into the regular
 // XChat snapshot at the view layer only. Core contacts, PEX, QUIC endpoints and
 // history files are deliberately never touched.
@@ -68,7 +101,15 @@ func (a *App) applyFeiqSnapshot(snap *core.Snapshot) {
 	if !fs.Status.Enabled || !fs.Status.Running {
 		return
 	}
+	// One IP, one contact: while an XChat peer is online for an address, the
+	// FeiQ peer for the same address stays hidden and chat goes over XChat.
+	// The FeiQ peer (and its history) only shows up when XChat is offline for
+	// that address — i.e. when FeiQ is the only online protocol.
+	xchatOnline := onlineXChatIPs(snap.Peers)
 	for _, p := range fs.Peers {
+		if xchatOnline[peerAddrIP(p.Addr)] {
+			continue
+		}
 		name := strings.TrimSpace(p.Name)
 		if name == "" {
 			name = "飞秋对端"

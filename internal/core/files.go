@@ -179,6 +179,29 @@ func OpenFileLocation(path string) error {
 	return revealInExplorer(path)
 }
 
+// OpenFile opens a completed file with its default Windows application.
+func OpenFile(path string) error {
+	path = filepath.Clean(path)
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	return openFileWithDefaultApp(path)
+}
+
+// OpenURL opens an http/https link in the default browser. Other schemes are
+// refused so a crafted message can only ever open a web page.
+func OpenURL(rawURL string) error {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return errors.New("链接为空")
+	}
+	lower := strings.ToLower(rawURL)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return errors.New("只能打开 http/https 链接")
+	}
+	return openURLInBrowser(rawURL)
+}
+
 // OpenDirectory opens an existing folder in Windows Explorer.
 func OpenDirectory(path string) error {
 	path = filepath.Clean(path)

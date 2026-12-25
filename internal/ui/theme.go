@@ -198,6 +198,11 @@ type uiFonts struct {
 	avatarSm *walk.Font // 9pt bold
 	avatarMd *walk.Font // 11pt bold
 	avatarLg *walk.Font // 14pt bold
+
+	// Segoe UI Emoji carries the emoji glyphs Microsoft YaHei UI lacks.
+	// Both are best-effort: nil falls back to the body font.
+	emoji   *walk.Font // 10pt chat bubble emoji
+	emojiLg *walk.Font // 14pt emoji picker cells
 }
 
 func newFonts() (*uiFonts, error) {
@@ -251,6 +256,14 @@ func newFonts() (*uiFonts, error) {
 		}
 		*s.dst = font
 	}
+	// Emoji fonts are optional: older Windows builds without Segoe UI Emoji keep
+	// working with the body font as a fallback.
+	if font, err := walk.NewFont("Segoe UI Emoji", 10, 0); err == nil {
+		f.emoji = font
+	}
+	if font, err := walk.NewFont("Segoe UI Emoji", 16, 0); err == nil {
+		f.emojiLg = font
+	}
 	return f, nil
 }
 
@@ -263,6 +276,7 @@ func (f *uiFonts) dispose() {
 		f.title, f.heading, f.section, f.dialogTitle, f.display, f.wordmark,
 		f.iconTiny, f.iconSm, f.icon, f.iconMd, f.iconLg, f.railIcon, f.iconXl, f.iconHero,
 		f.avatarSm, f.avatarMd, f.avatarLg,
+		f.emoji, f.emojiLg,
 	} {
 		if font != nil {
 			font.Dispose()

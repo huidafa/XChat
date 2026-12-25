@@ -1191,6 +1191,52 @@ func (a *App) StartAutomation() {
 					}
 				})
 				time.Sleep(80 * time.Millisecond)
+			case "hit-state":
+				// Developer smoke-test: list the painted clickable hit regions
+				// (file cards, folder links, text links) and picker state.
+				a.mw.Synchronize(func() {
+					input := ""
+					if a.inputEdit != nil {
+						input = a.inputEdit.Text()
+					}
+					logf("hit-state: emojiOpen=%v emojiHover=%d regions=%d input=%q", a.emojiOpen, a.emojiHover, len(a.hitRegions), input)
+					for _, r := range a.hitRegions {
+						logf("hit-state: msg=%s action=%s url=%q rect=%d,%d,%d,%d", r.msgID, r.action, r.url, r.rect.X, r.rect.Y, r.rect.Width, r.rect.Height)
+					}
+				})
+				time.Sleep(80 * time.Millisecond)
+			case "emoji-toggle":
+				// Developer smoke-test: open/close the composer emoji picker.
+				a.mw.Synchronize(func() {
+					a.toggleEmojiPicker()
+					logf("emoji-toggle: open=%v", a.emojiOpen)
+				})
+				time.Sleep(220 * time.Millisecond)
+			case "emoji-click":
+				// Developer smoke-test: click emoji cell <idx> of the open picker
+				// through the real chat-canvas mouse path.
+				idx := 0
+				_, _ = fmt.Sscanf(arg, "%d", &idx)
+				a.mw.Synchronize(func() {
+					if !a.emojiOpen {
+						logf("emoji-click: picker is not open")
+						return
+					}
+					b := a.chatView.ClientBounds()
+					_, cells := a.emojiPickerLayout(b.Width, b.Height)
+					if idx < 0 || idx >= len(cells) {
+						logf("emoji-click: index %d out of range (len=%d)", idx, len(cells))
+						return
+					}
+					c := cells[idx]
+					sendClickLogical(a.chatView, c.X+c.Width/2, c.Y+c.Height/2)
+					text := ""
+					if a.inputEdit != nil {
+						text = a.inputEdit.Text()
+					}
+					logf("emoji-click: clicked cell %d at (%d,%d) input=%q open=%v", idx, c.X+c.Width/2, c.Y+c.Height/2, text, a.emojiOpen)
+				})
+				time.Sleep(220 * time.Millisecond)
 			case "tray-context-menu-quit":
 				// Developer smoke-test: reproduce the REAL tray context-menu exit
 				// path (windowProc -> notifyIconWndProc -> TrackPopupMenuEx ->

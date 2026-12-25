@@ -18,12 +18,14 @@ const (
 	fileCardH     = 98
 
 	glyphUndo = "\uE7A7" // Segoe MDL2 Assets: Undo
+	glyphCopy = "\uE8C8" // Segoe MDL2 Assets: Copy
 )
 
 type chatHitRegion struct {
 	rect   walk.Rectangle
 	msgID  string
 	action string
+	url    string // target of an open_url hit region (link inside a text bubble)
 }
 
 // chatMsgRegion records the visible painted bounds of a message (text bubble
@@ -48,6 +50,7 @@ type chatLayoutItem struct {
 	card     walk.Rectangle
 	status   fileStatusUI
 	image    *shotThumbPreview
+	rich     *richTextLayout // non-nil when the bubble uses link/emoji runs
 }
 
 func (a *App) chatOnline(peerID string) bool {
@@ -129,15 +132,21 @@ func (a *App) buildChatLayout(canvas *walk.Canvas, width int, msgs []*model.Chat
 			cursor = next
 			continue
 		}
-		// Text bubble measurement.
+		// Text bubble measurement. Messages with links or emoji use the
+		// segment layout so the bubble is sized from the exact wrapped result.
+		tokens, richNeeded := tokenizeRichText(m.Text)
 		natW := 0
-		for _, line := range strings.Split(m.Text, "\n") {
-			if line == "" {
-				continue
-			}
-			if mr, ok := measureText(canvas, line, a.fonts.body, a.rect(0, 0, 100000, 1000), walk.TextSingleLine|walk.TextNoPrefix|walk.TextLeft); ok {
-				if mr.Width > natW {
-					natW = mr.Width
+		if richNeeded {
+			natW = a.wrapRichText(canvas, tokens, 0).width
+		} else {
+			for _, line := range strings.Split(m.Text, "\n") {
+				if line == "" {
+					continue
+				}
+				if mr, ok := measureText(canvas, line, a.fonts.body, a.rect(0, 0, 100000, 1000), walk.TextSingleLine|walk.TextNoPrefix|walk.TextLeft); ok {
+					if mr.Width > natW {
+						natW = mr.Width
+					}
 				}
 			}
 		}
@@ -152,7 +161,15 @@ func (a *App) buildChatLayout(canvas *walk.Canvas, width int, msgs []*model.Chat
 			bubbleW = 46
 		}
 		textW := bubbleW - chatTextInset*2
-		_, textH := wrapRectForWidth(canvas, m.Text, a.fonts.body, textW)
+		textH := 0
+		var rich *richTextLayout
+		if richNeeded {
+			wrapped := a.wrapRichText(canvas, tokens, textW)
+			textH = wrapped.height
+			rich = &wrapped
+		} else {
+			_, textH = wrapRectForWidth(canvas, m.Text, a.fonts.body, textW)
+		}
 		if textH < 16 {
 			textH = 16
 		}
@@ -174,6 +191,7 @@ func (a *App) buildChatLayout(canvas *walk.Canvas, width int, msgs []*model.Chat
 			avatarX: avatarX, avatarY: top + 1,
 			bubble:   a.rect(bubbleX, top, bubbleW, bubbleH),
 			textRect: a.rect(bubbleX+chatTextInset, top+10, textW, textH),
+			rich:     rich,
 		})
 		cursor = next
 	}
@@ -302,6 +320,9 @@ func (a *App) paintChatView(canvas *walk.Canvas, update walk.Rectangle) error {
 	if a.chatMenu != nil {
 		a.paintChatMenu(canvas)
 	}
+	if a.emojiOpen {
+		a.paintEmojiPicker(canvas)
+	}
 	return nil
 }
 
@@ -371,7 +392,11 @@ func (a *App) paintTextItem(canvas *walk.Canvas, it chatLayoutItem, offset, widt
 	fillRound(canvas, br, bubble.X, bubble.Y, bubble.Width, bubble.Height, 12)
 	tr := it.textRect
 	tr.Y += offset
-	drawText(canvas, m.Text, a.fonts.body, colText, tr, tfWrap)
+	if it.rich != nil {
+		a.paintRichText(canvas, it.rich, tr.X, tr.Y, m.ID)
+	} else {
+		drawText(canvas, m.Text, a.fonts.body, colText, tr, tfWrap)
+	}
 	if it.isOut {
 		status, color := a.textDeliveryStatus(m)
 		r := outgoingStatusRect(bubble, textWidth(canvas, status, a.fonts.tiny), width)
@@ -463,25 +488,33 @@ func (a *App) paintFileItem(canvas *walk.Canvas, it chatLayoutItem, offset, widt
 	fill := a.brush(fillColor)
 	fillRoundBorder(canvas, border, fill, card.X, card.Y, card.Width, card.Height, 13)
 
+	var linkRect walk.Rectangle
 	if it.image != nil {
-		a.paintImageFileContent(canvas, it, card, fillColor, borderColor)
+		linkRect = a.paintImageFileContent(canvas, it, card, fillColor, borderColor)
 	} else {
-		a.paintPlainFileContent(canvas, it, card)
+		linkRect = a.paintPlainFileContent(canvas, it, card)
 	}
 	st := it.status
 	if st.Clickable {
-		// Store a hit region only if the card is sufficiently visible in the
-		// message viewport. The header is repainted on top afterwards.
-		if card.Y >= chatHeaderH && card.Y+card.Height <= height {
+		// Register the card (and its folder link) whenever any part of it is
+		// visible in the message viewport; clicks above the header are already
+		// rejected by onChatMouseDown, so a partially scrolled card still
+		// opens on the visible part.
+		if card.Y+card.Height > chatHeaderH && card.Y < height {
 			a.hitRegions = append(a.hitRegions, chatHitRegion{rect: card, msgID: m.ID, action: st.Action})
+			if st.LinkText != "" && linkRect.Width > 0 {
+				// Appended after the whole-card region so the reverse click scan
+				// picks the folder link first inside its own bounds.
+				a.hitRegions = append(a.hitRegions, chatHitRegion{rect: linkRect, msgID: m.ID, action: st.LinkAction})
+			}
 		}
 	}
 }
 
-func (a *App) paintPlainFileContent(canvas *walk.Canvas, it chatLayoutItem, card walk.Rectangle) {
+func (a *App) paintPlainFileContent(canvas *walk.Canvas, it chatLayoutItem, card walk.Rectangle) walk.Rectangle {
 	m := it.msg
 	if m == nil || m.File == nil {
-		return
+		return walk.Rectangle{}
 	}
 	// File glyph tile.
 	tileBrush := a.brush(colFileTile)
@@ -503,10 +536,7 @@ func (a *App) paintPlainFileContent(canvas *walk.Canvas, it chatLayoutItem, card
 
 	st := it.status
 	statusRect := a.rect(card.X+16, card.Y+60, card.Width-16-16-18, 19)
-	drawText(canvas, st.Text, a.fonts.small, st.Color, statusRect, tfEllipsis)
-	if st.Clickable {
-		a.drawChevron(canvas, st.Color, a.rect(card.X+card.Width-16-12, card.Y+60, 12, 19))
-	}
+	linkRect := a.drawFileStatusLine(canvas, st, card, statusRect)
 	if st.ShowProgress {
 		barX, barY, barW, barH := card.X+16, card.Y+82, card.Width-32, 3
 		track := a.brush(colTrackIn)
@@ -529,15 +559,16 @@ func (a *App) paintPlainFileContent(canvas *walk.Canvas, it chatLayoutItem, card
 			fillRound(canvas, barBrush, barX, barY, innerW, barH, 2)
 		}
 	}
+	return linkRect
 }
 
 // paintImageFileContent draws the inline preview and footer for a completed
 // image file. Geometry comes from the same shotImagePreviewFor call the layout
 // used, so scrolling, hit regions and file actions stay exact.
-func (a *App) paintImageFileContent(canvas *walk.Canvas, it chatLayoutItem, card walk.Rectangle, fill, border walk.Color) {
+func (a *App) paintImageFileContent(canvas *walk.Canvas, it chatLayoutItem, card walk.Rectangle, fill, border walk.Color) walk.Rectangle {
 	m := it.msg
 	if m == nil || m.File == nil || it.image == nil {
-		return
+		return walk.Rectangle{}
 	}
 	_ = a.paintShotImageTile(canvas, it.image, card, fill, border, canvas.DPI())
 
@@ -554,10 +585,48 @@ func (a *App) paintImageFileContent(canvas *walk.Canvas, it chatLayoutItem, card
 
 	st := it.status
 	statusY := textTop + 45
-	drawText(canvas, st.Text, a.fonts.small, st.Color, a.rect(textX, statusY, textW-16, 20), tfEllipsis)
-	if st.Clickable {
-		a.drawChevron(canvas, st.Color, a.rect(card.X+card.Width-16-12, statusY, 12, 20))
+	statusRect := a.rect(textX, statusY, textW, 20)
+	return a.drawFileStatusLine(canvas, st, card, statusRect)
+}
+
+// drawFileStatusLine paints one card status row and returns the clickable
+// rect of its inline blue link (zero when the status has no link). On a
+// completed file the row reads "已接收 · 点击打开文件位置" with only the
+// trailing link opening the containing folder; the rest of the card opens
+// the file itself.
+func (a *App) drawFileStatusLine(canvas *walk.Canvas, st fileStatusUI, card walk.Rectangle, statusRect walk.Rectangle) walk.Rectangle {
+	if st.LinkText == "" {
+		drawText(canvas, st.Text, a.fonts.small, st.Color, statusRect, tfEllipsis)
+		if st.Clickable {
+			a.drawChevron(canvas, st.Color, a.rect(card.X+card.Width-16-12, statusRect.Y, 12, statusRect.Height))
+		}
+		return walk.Rectangle{}
 	}
+	prefix := st.Text + " · "
+	prefixW := textWidth(canvas, prefix, a.fonts.small)
+	drawText(canvas, prefix, a.fonts.small, st.Color, a.rect(statusRect.X, statusRect.Y, statusRect.Width, statusRect.Height), tfEllipsis)
+	linkX := statusRect.X + prefixW
+	if linkX > statusRect.X+statusRect.Width-20 {
+		linkX = statusRect.X + statusRect.Width - 20
+	}
+	linkRect := a.rect(linkX, statusRect.Y, statusRect.X+statusRect.Width-linkX, statusRect.Height)
+	drawText(canvas, st.LinkText, a.fonts.small, colAccentText, linkRect, tfEllipsis)
+	linkW := textWidth(canvas, st.LinkText, a.fonts.small)
+	if max := linkRect.Width - 14; linkW > max {
+		linkW = max
+	}
+	if linkW < 1 {
+		linkW = 1
+	}
+	chevron := a.rect(linkRect.X+linkW+2, statusRect.Y, 12, statusRect.Height)
+	a.drawChevron(canvas, colAccentText, chevron)
+	// Both the blue label and its chevron are the folder link; empty space to
+	// the right still belongs to the whole-card open-file action.
+	hitW := linkW + 2 + 12
+	if hitW > linkRect.Width {
+		hitW = linkRect.Width
+	}
+	return a.rect(linkRect.X, linkRect.Y, hitW, linkRect.Height)
 }
 
 func (a *App) paintChatHeader(canvas *walk.Canvas, peer core.PeerView, width int) {
@@ -643,6 +712,19 @@ func (a *App) onChatMouseMove(x, y int, _ walk.MouseButton) {
 		return
 	}
 	lx, ly := toLogical(a.chatView, x, y)
+	if a.emojiOpen {
+		hover := a.emojiCellAt(lx, ly)
+		if hover != a.emojiHover {
+			a.emojiHover = hover
+			_ = a.chatView.Invalidate()
+		}
+		if hover >= 0 {
+			a.chatView.SetCursor(walk.CursorHand())
+		} else {
+			a.chatView.SetCursor(walk.CursorArrow())
+		}
+		return
+	}
 	if a.railTab == "contacts" {
 		hover := a.contactProfileActionRect.Width > 0 && pointIn(a.contactProfileActionRect, lx, ly)
 		if hover != a.contactProfileActionHover {
@@ -709,6 +791,20 @@ func (a *App) onChatMouseDown(x, y int, button walk.MouseButton) {
 		return
 	}
 	lx, ly := toLogical(a.chatView, x, y)
+	if a.emojiOpen {
+		if button == walk.LeftButton {
+			if idx := a.emojiCellAt(lx, ly); idx >= 0 {
+				a.insertInputText(emojiPalette[idx])
+				return
+			}
+		}
+		a.closeEmojiPicker()
+		if button == walk.LeftButton {
+			// A click outside only dismisses the picker; it must not also
+			// trigger a card or link underneath.
+			return
+		}
+	}
 	if a.railTab == "contacts" {
 		if button == walk.LeftButton && a.contactProfileActionRect.Width > 0 && pointIn(a.contactProfileActionRect, lx, ly) {
 			if peer, ok := a.peerByID[a.contactSelected]; ok {
@@ -756,37 +852,47 @@ func (a *App) onChatMouseDown(x, y int, button walk.MouseButton) {
 	}
 }
 
-// chatMenuItems builds the actions available for msgID: 撤回 for an outgoing
-// message queued to an offline peer or delivered while the peer is online,
-// and 删除 for the local record of a successfully sent message.
+// chatMenuItems builds the actions available for msgID: 复制 for any text
+// message of either direction, 撤回 for an outgoing message queued to an
+// offline peer or delivered while the peer is online, and 删除 for the local
+// record of a successfully sent message. FeiQ text messages only offer 复制
+// because the IPMsg channel has no recall or local-delete contract.
 func (a *App) chatMenuItems(msgID string) ([]chatMenuItem, string) {
-	if a == nil || a.svc == nil || msgID == "" {
+	if a == nil || msgID == "" {
+		return nil, ""
+	}
+	m := a.msgByID[msgID]
+	if m == nil || m.Recalled {
 		return nil, ""
 	}
 	var items []chatMenuItem
 	var key string
-	if a.isFeiqMessage(msgID) {
-		return nil, ""
+	if m.Kind == model.KindText && strings.TrimSpace(m.Text) != "" {
+		items = append(items, chatMenuItem{id: "copy", label: "复制", icon: glyphCopy})
+		key += "c"
 	}
-	if a.svc.CanUnsend(msgID) {
-		items = append(items, chatMenuItem{id: "recall", label: "撤回", icon: glyphUndo})
-		key = "u"
-	} else if a.svc.CanRecall(msgID) {
-		items = append(items, chatMenuItem{id: "recall", label: "撤回", icon: glyphUndo})
-		key = "r"
-	}
-	if a.svc.CanDeleteSent(msgID) {
-		items = append(items, chatMenuItem{id: "delete", label: "删除", icon: glyphDelete})
-		key += "d"
+	if !a.isFeiqMessage(msgID) && a.svc != nil {
+		if a.svc.CanUnsend(msgID) {
+			items = append(items, chatMenuItem{id: "recall", label: "撤回", icon: glyphUndo})
+			key += "u"
+		} else if a.svc.CanRecall(msgID) {
+			items = append(items, chatMenuItem{id: "recall", label: "撤回", icon: glyphUndo})
+			key += "r"
+		}
+		if a.svc.CanDeleteSent(msgID) {
+			items = append(items, chatMenuItem{id: "delete", label: "删除", icon: glyphDelete})
+			key += "d"
+		}
 	}
 	return items, key
 }
 
 // openChatMenuAt opens the painted message context menu when the pointer is
-// over an outgoing message that has at least one valid action. Right-clicking
-// anything else simply dismisses the menu.
+// over a message that has at least one valid action. Right-clicking anything
+// else simply dismisses the menu.
 func (a *App) openChatMenuAt(lx, ly int) {
 	a.closeAvatarMenu()
+	a.closeEmojiPicker()
 	if ly < chatHeaderH || a.selectedPeer == "" {
 		a.closeChatMenu()
 		return
@@ -850,15 +956,22 @@ func (a *App) closeRecallMenu() {
 	a.closeChatMenu()
 }
 
-// performChatMenuAction runs the chosen context action. 撤回 withdraws an
-// offline-queued message locally (so it is never sent) or asks the online peer
-// to recall a delivered one; 删除 removes only the local history record and
-// never touches files on disk.
+// performChatMenuAction runs the chosen context action. 复制 copies the
+// message text to the clipboard; 撤回 withdraws an offline-queued message
+// locally (so it is never sent) or asks the online peer to recall a delivered
+// one; 删除 removes only the local history record and never touches files on
+// disk.
 func (a *App) performChatMenuAction(msgID, action string) {
 	if msgID == "" || a.svc == nil {
 		return
 	}
 	switch action {
+	case "copy":
+		if m := a.msgByID[msgID]; m != nil {
+			if err := walk.Clipboard().SetText(m.Text); err != nil {
+				walk.MsgBox(a.mw, "复制失败", "无法写入剪贴板，请稍后重试。", walk.MsgBoxOK|walk.MsgBoxIconWarning)
+			}
+		}
 	case "recall":
 		var err error
 		if a.svc.CanUnsend(msgID) {
@@ -878,17 +991,41 @@ func (a *App) performChatMenuAction(msgID, action string) {
 	a.invalidateAll()
 }
 
+func fileMessagePath(m *model.ChatMessage) string {
+	if m == nil || m.File == nil {
+		return ""
+	}
+	if m.Direction == model.DirectionIn {
+		return m.File.SavedPath
+	}
+	return m.File.SourcePath
+}
+
 func (a *App) handleChatAction(r chatHitRegion) {
 	m := a.msgByID[r.msgID]
-	if m == nil || m.File == nil {
+	if m == nil {
+		return
+	}
+	if r.action == "open_url" {
+		if err := core.OpenURL(normalizeWebURL(r.url)); err != nil {
+			walk.MsgBox(a.mw, "打开链接", "无法打开链接：\r\n"+r.url, walk.MsgBoxOK|walk.MsgBoxIconWarning)
+		}
+		return
+	}
+	if m.File == nil {
 		return
 	}
 	switch r.action {
-	case "open":
-		path := m.File.SourcePath
-		if m.Direction == model.DirectionIn {
-			path = m.File.SavedPath
+	case "open_file":
+		path := fileMessagePath(m)
+		if path == "" {
+			return
 		}
+		if err := core.OpenFile(path); err != nil {
+			walk.MsgBox(a.mw, "打开文件", "文件不存在或已被移动：\r\n"+path, walk.MsgBoxOK|walk.MsgBoxIconWarning)
+		}
+	case "open_location":
+		path := fileMessagePath(m)
 		if path == "" {
 			return
 		}

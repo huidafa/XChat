@@ -257,6 +257,7 @@ func (a *App) switchRailTab(tab string) {
 	}
 	a.closeRecallMenu()
 	a.railTab = tab
+	a.closeEmojiPicker()
 	a.contactProfileActionHover = false
 	a.hoverFileMsg = ""
 	if tab == "contacts" {
