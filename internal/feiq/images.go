@@ -266,8 +266,19 @@ func (e *Engine) finishIncomingImage(ci *completedImage) {
 		return
 	}
 	ext := ".jpg"
+	payload := ci.data
 	if ci.code == imageCodeLZW {
-		ext = ".lzw"
+		// FeiQ's private LZW! container is decoded to PNG so the received
+		// picture shows an inline preview and opens in any image viewer.
+		// Containers we cannot decode are kept raw instead of losing data.
+		pngData, derr := lzwContainerToPNG(ci.data)
+		if derr == nil {
+			payload = pngData
+			ext = ".png"
+		} else {
+			e.log.Warn("feiq compat: decode LZW image failed; saving raw container", "id", ci.id, "err", derr)
+			ext = ".lzw"
+		}
 	}
 	base := fmt.Sprintf("飞秋图片_%s_%s%s", ci.when.Format("20060102_150405"), ci.id, ext)
 	e.fsMu.Lock()
@@ -277,14 +288,14 @@ func (e *Engine) finishIncomingImage(ci *completedImage) {
 		e.log.Warn("feiq compat: reserve image path failed", "err", err)
 		return
 	}
-	if werr := os.WriteFile(dest, ci.data, 0o644); werr != nil {
+	if werr := os.WriteFile(dest, payload, 0o644); werr != nil {
 		_ = os.Remove(dest)
 		e.log.Warn("feiq compat: save image failed", "err", werr)
 		return
 	}
 	peerID := peerIDForIP(ci.peerIP)
 	name := filepath.Base(dest)
-	size := int64(len(ci.data))
+	size := int64(len(payload))
 	e.mu.Lock()
 	sm := &storedMessage{
 		ChatMessage: model.ChatMessage{
@@ -388,6 +399,60 @@ func (e *Engine) migrateLegacyImages() {
 	e.mu.Unlock()
 	if rest, err := os.ReadDir(e.imagesDir); err == nil && len(rest) == 0 {
 		_ = os.Remove(e.imagesDir)
+	}
+}
+
+// migrateLegacyLZWImages upgrades completed LZW! images saved raw by older
+// builds: each history entry that still points at a .lzw container is decoded
+// to a PNG beside it, the history record is rewritten to the PNG (so the card
+// shows an inline preview and opens normally) and the inert .lzw container is
+// removed. Containers that fail to decode are left untouched.
+func (e *Engine) migrateLegacyLZWImages() {
+	e.mu.Lock()
+	var todo []*storedMessage
+	for _, sm := range e.msgs {
+		if sm.File == nil || sm.File.Status != model.FileDone || sm.File.SavedPath == "" {
+			continue
+		}
+		if !strings.EqualFold(filepath.Ext(sm.File.SavedPath), ".lzw") {
+			continue
+		}
+		todo = append(todo, sm)
+	}
+	e.mu.Unlock()
+	for _, sm := range todo {
+		oldPath := sm.File.SavedPath
+		data, err := os.ReadFile(oldPath)
+		if err != nil {
+			continue
+		}
+		pngData, err := lzwContainerToPNG(data)
+		if err != nil {
+			e.log.Warn("feiq compat: legacy LZW image decode failed", "path", oldPath, "err", err)
+			continue
+		}
+		dir := filepath.Dir(oldPath)
+		base := strings.TrimSuffix(filepath.Base(oldPath), filepath.Ext(oldPath)) + ".png"
+		e.fsMu.Lock()
+		dest, err := reserveUniquePath(dir, base)
+		e.fsMu.Unlock()
+		if err != nil {
+			continue
+		}
+		if err := os.WriteFile(dest, pngData, 0o644); err != nil {
+			_ = os.Remove(dest)
+			e.log.Warn("feiq compat: write decoded legacy LZW image failed", "dst", dest, "err", err)
+			continue
+		}
+		e.mu.Lock()
+		sm.File.SavedPath = dest
+		sm.File.Name = filepath.Base(dest)
+		sm.File.Size = int64(len(pngData))
+		sm.File.Bytes = int64(len(pngData))
+		e.saveHistoryLocked()
+		e.mu.Unlock()
+		_ = os.Remove(oldPath)
+		e.log.Info("feiq compat: decoded legacy LZW image to PNG", "src", oldPath, "dst", dest)
 	}
 }
 

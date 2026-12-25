@@ -267,6 +267,8 @@ func New(opts Options) (*Engine, error) {
 	// Keep everything received in one folder: move legacy completed images
 	// from the adapter's private images dir into XChat's download dir.
 	e.migrateLegacyImages()
+	// Upgrade completed LZW! images saved raw by older builds into PNG.
+	e.migrateLegacyLZWImages()
 	return e, nil
 }
 

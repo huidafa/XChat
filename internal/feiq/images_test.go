@@ -3,6 +3,7 @@ package feiq
 import (
 	"bytes"
 	"fmt"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -315,5 +316,107 @@ func TestIncompleteImageExpires(t *testing.T) {
 	e.sweepExpiredImagesLocked(now)
 	if len(e.images) != 0 || len(e.imagesDone) != 0 {
 		t.Fatalf("stale image state not swept: images=%d done=%d", len(e.images), len(e.imagesDone))
+	}
+}
+
+func TestIncomingLZWImageDecodedToPNG(t *testing.T) {
+	mock := newMockPeer(t, "127.0.0.1")
+	e, port := startTestEngine(t, "", mock, nil)
+	mock.handshake(t, e, port, "飞秋同事", mockHost)
+
+	const imgID = "0dec0de1"
+	dib := buildTestDIB(32, 12, func(x, y int) (byte, byte, byte) {
+		return byte(x * 5), byte(y * 7), 200
+	})
+	payload := encodeFeiQLZW(dib)
+	header := fmt.Sprintf("%s|%d|0|1|1|%d|0|%d|0|00000000#", imgID, len(payload), len(payload), imageCodeLZW)
+	mock.send(t, port, "8251", CmdSendImage|OptFileAttach, imageExtra(header, payload))
+	ack := mock.expectUDP(t, 2*time.Second)
+	if ack.pkt.base() != CmdSendImageData || ack.pkt.ExtraMain != imgID+"|1#" {
+		t.Fatalf("LZW chunk ack = %s", describePacket(ack.pkt, ack.raw))
+	}
+	waitFor(t, 2*time.Second, "decoded LZW image message", func() bool { return len(e.Snapshot().Messages) == 1 })
+	msg := e.Snapshot().Messages[0]
+	if msg.File == nil || msg.File.Status != model.FileDone || !strings.HasPrefix(msg.File.Name, "飞秋图片_") || !strings.HasSuffix(msg.File.Name, ".png") {
+		t.Fatalf("decoded LZW image message = %+v", msg.File)
+	}
+	saved, err := os.ReadFile(msg.File.SavedPath)
+	if err != nil {
+		t.Fatalf("read decoded png: %v", err)
+	}
+	if msg.File.Size != int64(len(saved)) || msg.File.Bytes != int64(len(saved)) {
+		t.Fatalf("decoded image size fields = %d/%d, want %d", msg.File.Size, msg.File.Bytes, len(saved))
+	}
+	img, err := png.Decode(bytes.NewReader(saved))
+	if err != nil {
+		t.Fatalf("saved image is not a valid PNG: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != 32 || b.Dy() != 12 {
+		t.Fatalf("png bounds = %v, want 32x12", b)
+	}
+}
+
+func TestLegacyLZWImageMigratedToPNG(t *testing.T) {
+	dataDir := t.TempDir()
+	downloadDir := t.TempDir()
+	dib := buildTestDIB(20, 6, func(x, y int) (byte, byte, byte) {
+		return byte(x * 10), byte(y * 20), 7
+	})
+	container := encodeFeiQLZW(dib)
+	oldPath := filepath.Join(downloadDir, "飞秋图片_20261225_110000_abcdef01.lzw")
+	if err := os.WriteFile(oldPath, container, 0o644); err != nil {
+		t.Fatalf("write legacy lzw: %v", err)
+	}
+	compatDir := filepath.Join(dataDir, "feiq-compat")
+	if err := os.MkdirAll(compatDir, 0o755); err != nil {
+		t.Fatalf("mkdir compat: %v", err)
+	}
+	history := fmt.Sprintf(`{"id":"feiqm-lzwmig","peer_id":"feiq:10.22.111.26","sender_id":"feiq:10.22.111.26","direction":"in","kind":"file","file":{"name":%q,"size":%d,"saved_path":%q,"status":"done","bytes":%d},"ts":1798162510999,"read":true}`+"\n",
+		filepath.Base(oldPath), len(container), oldPath, len(container))
+	if err := os.WriteFile(filepath.Join(compatDir, "history.jsonl"), []byte(history), 0o644); err != nil {
+		t.Fatalf("write history: %v", err)
+	}
+
+	e, err := New(Options{
+		DataDir:         dataDir,
+		Logger:          testLogger(),
+		MAC:             testMAC,
+		Nickname:        testNickname,
+		AutoAcceptFiles: func() (bool, string) { return true, downloadDir },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(e.Stop)
+
+	e.mu.Lock()
+	if len(e.msgs) != 1 || e.msgs[0].File == nil {
+		e.mu.Unlock()
+		t.Fatalf("history after migration = %v messages", len(e.msgs))
+	}
+	f := *e.msgs[0].File
+	e.mu.Unlock()
+	if !strings.HasSuffix(f.Name, ".png") || f.Name != filepath.Base(f.SavedPath) || f.SavedPath == oldPath {
+		t.Fatalf("migrated LZW image = %+v", f)
+	}
+	if filepath.Dir(f.SavedPath) != downloadDir {
+		t.Fatalf("migrated path %q outside download dir %q", f.SavedPath, downloadDir)
+	}
+	saved, err := os.ReadFile(f.SavedPath)
+	if err != nil {
+		t.Fatalf("read migrated png: %v", err)
+	}
+	if f.Size != int64(len(saved)) {
+		t.Fatalf("migrated size = %d, want %d", f.Size, len(saved))
+	}
+	img, err := png.Decode(bytes.NewReader(saved))
+	if err != nil {
+		t.Fatalf("migrated image is not a valid PNG: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != 20 || b.Dy() != 6 {
+		t.Fatalf("migrated png bounds = %v, want 20x6", b)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("legacy .lzw container still present (err=%v)", err)
 	}
 }
