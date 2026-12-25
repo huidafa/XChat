@@ -1,0 +1,8 @@
+# Local test data and build output
+.testdata/
+dist/
+*.log
+*.png.tmp
+*.test.exe
+*.test
+coverage.out
