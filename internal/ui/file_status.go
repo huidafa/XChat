@@ -62,10 +62,7 @@ func (a *App) fileStatus(m *model.ChatMessage) fileStatusUI {
 	if f == nil {
 		return fileStatusUI{Text: "文件信息缺失", Color: colTextSub}
 	}
-	online := false
-	if p, ok := a.peerByID[m.PeerID]; ok {
-		online = p.Online
-	}
+	online := a.protocolPeerOnline(m.PeerID)
 	if m.Direction == model.DirectionOut {
 		switch f.Status {
 		case model.FilePreparing:

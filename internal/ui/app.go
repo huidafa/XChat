@@ -79,7 +79,11 @@ type App struct {
 	self            core.SelfInfo
 	peers           []core.PeerView
 	peerByID        map[string]core.PeerView
-	peerClient      map[string]string // optional channel badge per peer (Feiq compatibility)
+	peerClient      map[string]string        // optional channel badge per display peer (Feiq compatibility)
+	peerAliases     map[string][]string      // display peer ID -> raw protocol peer IDs sharing its IP
+	aliasToDisplay  map[string]string        // raw protocol peer ID -> display peer ID
+	rawPeerByID     map[string]core.PeerView // raw protocol peer state before IP merging
+	peerChannel     map[string]string        // display peer ID -> active online channel ("xchat" / "feiq" / "")
 	messagesByPeer  map[string][]*model.ChatMessage
 	msgByID         map[string]*model.ChatMessage
 	filtered        []core.PeerView
@@ -205,6 +209,10 @@ func NewAppWithOptions(svc *core.Service, opts Options) (*App, error) {
 		fonts:            fonts,
 		brushes:          brushes,
 		peerByID:         make(map[string]core.PeerView),
+		peerAliases:      make(map[string][]string),
+		aliasToDisplay:   make(map[string]string),
+		rawPeerByID:      make(map[string]core.PeerView),
+		peerChannel:      make(map[string]string),
 		messagesByPeer:   make(map[string][]*model.ChatMessage),
 		msgByID:          make(map[string]*model.ChatMessage),
 		hoverSidebar:     -1,
@@ -929,17 +937,7 @@ func (a *App) refreshData(notify bool) {
 	for _, p := range snap.Peers {
 		a.peerByID[p.ID] = p
 	}
-	a.messagesByPeer = make(map[string][]*model.ChatMessage)
-	a.msgByID = make(map[string]*model.ChatMessage, len(snap.Messages))
-	active := false
-	for _, m := range snap.Messages {
-		a.messagesByPeer[m.PeerID] = append(a.messagesByPeer[m.PeerID], m)
-		a.msgByID[m.ID] = m
-		if m.Kind == model.KindFile && m.File != nil && fileStatusActive(m.File.Status) {
-			active = true
-		}
-	}
-	a.transfersActive.Store(active)
+	a.buildMessageIndex(snap.Messages)
 
 	// The first snapshot is the history that already existed when the app
 	// started; it must not trigger balloons for old unread messages.
@@ -954,6 +952,22 @@ func (a *App) refreshData(notify bool) {
 
 	if a.selectedPeer != "" {
 		if _, ok := a.peerByID[a.selectedPeer]; !ok {
+			// The merged display identity can change when a second protocol
+			// appears for the same IP (e.g. FeiQ-only -> XChat identity). Keep
+			// the open conversation and its staged attachments on the new ID.
+			if mapped, ok := a.aliasToDisplay[a.selectedPeer]; ok {
+				if _, exists := a.peerByID[mapped]; exists {
+					oldPeer := a.selectedPeer
+					a.selectedPeer = mapped
+					for i := range a.pendingAttach {
+						if a.pendingAttach[i].peer == oldPeer {
+							a.pendingAttach[i].peer = mapped
+						}
+					}
+				}
+			}
+		}
+		if _, ok := a.peerByID[a.selectedPeer]; !ok {
 			a.closeEmojiPicker()
 			a.selectedPeer = ""
 			a.chatStick = true
@@ -967,6 +981,13 @@ func (a *App) refreshData(notify bool) {
 	}
 	if a.contactSelected != "" {
 		if _, ok := a.peerByID[a.contactSelected]; !ok {
+			if mapped, ok := a.aliasToDisplay[a.contactSelected]; ok {
+				if _, exists := a.peerByID[mapped]; exists {
+					a.contactSelected = mapped
+				}
+			}
+		}
+		if _, ok := a.peerByID[a.contactSelected]; !ok {
 			a.contactSelected = ""
 			a.contactProfileActionHover = false
 		}
@@ -976,7 +997,7 @@ func (a *App) refreshData(notify bool) {
 	a.syncComposerVisibility()
 	if a.chatMenu != nil {
 		m := a.msgByID[a.chatMenu.msgID]
-		if a.selectedPeer == "" || m == nil || m.PeerID != a.selectedPeer {
+		if a.selectedPeer == "" || m == nil || a.displayPeerID(m.PeerID) != a.selectedPeer {
 			a.closeChatMenu()
 		} else if _, key := a.chatMenuItems(a.chatMenu.msgID); key != a.chatMenu.key {
 			a.closeChatMenu()
@@ -1005,7 +1026,7 @@ func (a *App) refreshData(notify bool) {
 			// A stale old-identity row may be hidden/deduped at the same
 			// endpoint; its orphaned messages must not keep a ghost unread
 			// count in the title or tray tooltip.
-			if _, ok := a.peerByID[m.PeerID]; ok {
+			if _, ok := a.visiblePeerID(m.PeerID); ok {
 				totalUnread++
 			}
 		}
@@ -1033,7 +1054,7 @@ func (a *App) maybeNotify(messages []*model.ChatMessage) {
 	}
 	latest := pickNotification(messages, a.notifiedMsgs,
 		func(peerID string) bool {
-			_, ok := a.peerByID[peerID]
+			_, ok := a.visiblePeerID(peerID)
 			return ok
 		},
 		a.viewingPeer)
@@ -1053,13 +1074,46 @@ func (a *App) maybeNotify(messages []*model.ChatMessage) {
 }
 
 func (a *App) peerName(peerID string) string {
+	if p, ok := a.peerByID[a.displayPeerID(peerID)]; ok && p.Name != "" {
+		return p.Name
+	}
 	if p, ok := a.peerByID[peerID]; ok && p.Name != "" {
 		return p.Name
 	}
-	if p, ok := a.svc.Store().Contact(peerID); ok && p.Name != "" {
-		return p.Name
+	if a.svc != nil {
+		if p, ok := a.svc.Store().Contact(peerID); ok && p.Name != "" {
+			return p.Name
+		}
 	}
 	return "好友"
+}
+
+// buildMessageIndex groups snapshot messages by merged display peer (all
+// protocols of one IP share one timeline, stably sorted by timestamp) and
+// fills the message lookup map.
+func (a *App) buildMessageIndex(messages []*model.ChatMessage) {
+	a.messagesByPeer = make(map[string][]*model.ChatMessage)
+	a.msgByID = make(map[string]*model.ChatMessage, len(messages))
+	active := false
+	for _, m := range messages {
+		if m == nil {
+			continue
+		}
+		displayID := a.displayPeerID(m.PeerID)
+		a.messagesByPeer[displayID] = append(a.messagesByPeer[displayID], m)
+		a.msgByID[m.ID] = m
+		if m.Kind == model.KindFile && m.File != nil && fileStatusActive(m.File.Status) {
+			active = true
+		}
+	}
+	for _, list := range a.messagesByPeer {
+		if len(list) > 1 {
+			sort.SliceStable(list, func(i, j int) bool {
+				return list[i].Timestamp < list[j].Timestamp
+			})
+		}
+	}
+	a.transfersActive.Store(active)
 }
 
 func (a *App) rebuildFilteredList() {

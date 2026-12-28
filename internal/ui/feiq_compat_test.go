@@ -26,6 +26,8 @@ type stubFeiqCompat struct {
 	markReads   []string
 	deletes     []string
 	deleteErr   error
+	forgets     []string
+	forgetErr   error
 	nicknames   []string
 	sendTextErr error
 	promptMuted bool
@@ -67,6 +69,13 @@ func (s *stubFeiqCompat) DeleteConversation(peerID string) (int, error) {
 	}
 	s.deletes = append(s.deletes, peerID)
 	return 3, nil
+}
+func (s *stubFeiqCompat) ForgetOfflinePeer(peerID string) (int, error) {
+	if s.forgetErr != nil {
+		return 0, s.forgetErr
+	}
+	s.forgets = append(s.forgets, peerID)
+	return 1, nil
 }
 func (s *stubFeiqCompat) SetNickname(name string) error {
 	s.nicknames = append(s.nicknames, name)
@@ -188,41 +197,269 @@ func TestApplyFeiqSnapshotMergesPeerMessagesAndBadge(t *testing.T) {
 	}
 }
 
-func TestApplyFeiqSnapshotPrefersXChatWhenSameIPOnline(t *testing.T) {
-	stub := &stubFeiqCompat{status: feiq.Status{Enabled: true}, snapshot: feiqTestSnapshot(true, "feiq")}
+func TestApplyFeiqSnapshotMergesSameIPIntoOneContact(t *testing.T) {
+	stub := &stubFeiqCompat{status: feiq.Status{Enabled: true, Running: true}, snapshot: feiqTestSnapshot(true, "feiq")}
 	a := &App{feiq: stub}
+	xchatPeer := core.PeerView{ID: "xchat-peer-1", Name: "XChat好友", Addr: "10.22.111.26:24256", Online: true, LastSeen: 500}
+	feiqID := "feiq:10.22.111.26"
 
-	// Same IP with an online XChat peer: the FeiQ duplicate stays hidden so
-	// the contact book shows only the XChat friend and chat runs over XChat.
-	xchatPeer := core.PeerView{ID: "xchat-peer-1", Name: "XChat好友", Addr: "10.22.111.26:24256", Online: true}
+	// Both protocols online: one XChat row, no FeiQ badge, chat uses XChat.
 	snap := core.Snapshot{Peers: []core.PeerView{xchatPeer}}
 	a.applyFeiqSnapshot(&snap)
-	if len(snap.Peers) != 1 || snap.Peers[0].ID != xchatPeer.ID {
-		t.Fatalf("peers with online XChat on same IP = %+v, want only the XChat peer", snap.Peers)
+	if len(snap.Peers) != 1 || snap.Peers[0].ID != xchatPeer.ID || !snap.Peers[0].Online {
+		t.Fatalf("both online peers = %+v, want one online XChat peer", snap.Peers)
 	}
-	if got := a.peerBadge("feiq:10.22.111.26"); got != "" {
-		t.Fatalf("hidden FeiQ peer still carries badge %q", got)
+	if got := a.peerBadge(xchatPeer.ID); got != "" {
+		t.Fatalf("both online badge = %q, want none", got)
+	}
+	if ch, raw := a.resolveSendTarget(xchatPeer.ID); ch != channelXChat || raw != xchatPeer.ID {
+		t.Fatalf("both online send target = (%s,%s), want XChat", ch, raw)
 	}
 
-	// XChat offline for that address: FeiQ is the only online protocol, so its
-	// peer is shown again and handles the conversation.
+	// FeiQ online, XChat offline: still the same single XChat-identity row,
+	// now online with the FeiQ badge and routed over FeiQ.
 	offlineXChat := xchatPeer
 	offlineXChat.Online = false
 	snap = core.Snapshot{Peers: []core.PeerView{offlineXChat}}
 	a.applyFeiqSnapshot(&snap)
-	if len(snap.Peers) != 2 || snap.Peers[1].ID != "feiq:10.22.111.26" {
-		t.Fatalf("peers with XChat offline = %+v, want the FeiQ peer visible", snap.Peers)
+	if len(snap.Peers) != 1 || snap.Peers[0].ID != xchatPeer.ID || !snap.Peers[0].Online {
+		t.Fatalf("feiq-only online peers = %+v, want one online merged XChat-identity peer", snap.Peers)
 	}
-	if got := a.peerBadge("feiq:10.22.111.26"); got != "飞秋" {
-		t.Fatalf("visible FeiQ peer badge = %q, want 飞秋", got)
+	if got := a.peerBadge(xchatPeer.ID); got != "飞秋" {
+		t.Fatalf("feiq-only online badge = %q, want 飞秋", got)
+	}
+	if got := a.peerBadge(feiqID); got != "" {
+		t.Fatalf("hidden raw feiq alias still carries badge %q", got)
+	}
+	if ch, raw := a.resolveSendTarget(xchatPeer.ID); ch != channelFeiq || raw != feiqID {
+		t.Fatalf("feiq-only send target = (%s,%s), want (%s,%s)", ch, raw, channelFeiq, feiqID)
+	}
+	if got := a.peerChannelOf(xchatPeer.ID); got != channelFeiq {
+		t.Fatalf("active channel = %q, want feiq", got)
 	}
 
-	// Another IP with an online XChat peer does not hide this FeiQ peer.
-	other := core.PeerView{ID: "xchat-peer-2", Name: "别的同事", Addr: "10.22.111.99:24256", Online: true}
-	snap = core.Snapshot{Peers: []core.PeerView{other}}
+	// Both offline: still ONE row (no duplicate offline contact for the same
+	// IP), no badge, and sending falls back to the XChat offline queue.
+	stub.snapshot.Peers[0].Online = false
+	snap = core.Snapshot{Peers: []core.PeerView{offlineXChat}}
 	a.applyFeiqSnapshot(&snap)
-	if len(snap.Peers) != 2 {
-		t.Fatalf("peers with online XChat on another IP = %+v, want both peers", snap.Peers)
+	if len(snap.Peers) != 1 || snap.Peers[0].ID != xchatPeer.ID || snap.Peers[0].Online {
+		t.Fatalf("both offline peers = %+v, want one offline XChat-identity peer", snap.Peers)
+	}
+	if got := a.peerBadge(xchatPeer.ID); got != "" {
+		t.Fatalf("both offline badge = %q, want none", got)
+	}
+	if ch, raw := a.resolveSendTarget(xchatPeer.ID); ch != channelXChat || raw != xchatPeer.ID {
+		t.Fatalf("both offline send target = (%s,%s), want XChat offline queue", ch, raw)
+	}
+
+	// XChat online while FeiQ is offline still sends over XChat.
+	stub.snapshot.Peers[0].Online = false
+	snap = core.Snapshot{Peers: []core.PeerView{xchatPeer}}
+	a.applyFeiqSnapshot(&snap)
+	if ch, raw := a.resolveSendTarget(xchatPeer.ID); ch != channelXChat || raw != xchatPeer.ID {
+		t.Fatalf("xchat-only online send target = (%s,%s), want XChat", ch, raw)
+	}
+
+	// Another IP with an XChat peer does not hide a FeiQ-only peer; the
+	// FeiQ-only identity keeps its badge even while offline.
+	ip2Feiq := feiq.Peer{ID: "feiq:10.22.111.99", Name: "纯飞秋", Addr: "10.22.111.99:1425", Online: false, Client: "feiq"}
+	stub2 := &stubFeiqCompat{status: feiq.Status{Enabled: true, Running: true}, snapshot: feiq.Snapshot{
+		Status: feiq.Status{Enabled: true, Running: true, PeerCount: 1},
+		Peers:  []feiq.Peer{ip2Feiq},
+	}}
+	a2 := &App{feiq: stub2}
+	snap = core.Snapshot{Peers: []core.PeerView{{ID: "xchat-peer-3", Name: "别处", Addr: "10.22.111.100:24256", Online: true}}}
+	a2.applyFeiqSnapshot(&snap)
+	if len(snap.Peers) != 2 || snap.Peers[1].ID != ip2Feiq.ID || snap.Peers[1].Online || a2.peerBadge(ip2Feiq.ID) != "飞秋" {
+		t.Fatalf("feiq-only offline merged peers = %+v badge=%q", snap.Peers, a2.peerBadge(ip2Feiq.ID))
+	}
+}
+
+func TestMergedConversationTimelineReadAndDelete(t *testing.T) {
+	svc, err := core.NewService(core.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("core.NewService: %v", err)
+	}
+	defer svc.Stop()
+	stub := &stubFeiqCompat{status: feiq.Status{Enabled: true, Running: true}}
+	fs := feiqTestSnapshot(true, "feiq")
+	fs.Peers[0].Online = false
+	fs.Peers[0].LastSeen = 200
+	fs.Messages[0].Timestamp = 2000
+	stub.snapshot = fs
+	a := &App{svc: svc, feiq: stub}
+	xchatPeer := core.PeerView{ID: "xchat-peer-1", Name: "XChat好友", Addr: "10.22.111.26:24256", Online: false, LastSeen: 100}
+	xchatMsg := &model.ChatMessage{ID: "m1", PeerID: xchatPeer.ID, Direction: model.DirectionIn, Kind: model.KindText, Text: "来自 XChat", Timestamp: 1000}
+	snap := core.Snapshot{Peers: []core.PeerView{xchatPeer}, Messages: []*model.ChatMessage{xchatMsg}}
+	a.applyFeiqSnapshot(&snap)
+	if len(snap.Peers) != 1 || snap.Peers[0].ID != xchatPeer.ID || snap.Peers[0].Online || snap.Peers[0].LastSeen != 200 {
+		t.Fatalf("merged offline peers = %+v", snap.Peers)
+	}
+	a.peers = snap.Peers
+	a.peerByID = map[string]core.PeerView{xchatPeer.ID: snap.Peers[0]}
+	a.buildMessageIndex(snap.Messages)
+
+	msgs := a.messagesByPeer[xchatPeer.ID]
+	if len(msgs) != 2 || msgs[0].ID != "m1" || msgs[1].PeerID != "feiq:10.22.111.26" {
+		t.Fatalf("merged timeline = %+v, want both protocols sorted by timestamp", msgs)
+	}
+	if got := a.unreadCount(xchatPeer.ID); got != 2 {
+		t.Fatalf("merged unreadCount = %d, want 2", got)
+	}
+	if got := a.peerName("feiq:10.22.111.26"); got != "XChat好友" {
+		t.Fatalf("peerName(raw feiq) = %q, want merged XChat name", got)
+	}
+	if display, ok := a.visiblePeerID("feiq:10.22.111.26"); !ok || display != xchatPeer.ID {
+		t.Fatalf("visiblePeerID(raw feiq) = (%q,%v), want %q", display, ok, xchatPeer.ID)
+	}
+	if got := a.displayPeerID("feiq:10.22.111.26"); got != xchatPeer.ID {
+		t.Fatalf("displayPeerID(raw feiq) = %q, want %q", got, xchatPeer.ID)
+	}
+
+	// Marking the merged conversation read fans out to every alias.
+	a.markReadCompat(xchatPeer.ID)
+	if !reflect.DeepEqual(stub.markReads, []string{"feiq:10.22.111.26"}) {
+		t.Fatalf("markReadCompat fanout = %v, want raw feiq alias", stub.markReads)
+	}
+
+	// Deleting the merged conversation removes both protocol histories.
+	count, derr := a.deleteConversationCompat(xchatPeer.ID)
+	if derr != nil || count != 3 {
+		t.Fatalf("deleteConversationCompat = (%d,%v), want (3,nil)", count, derr)
+	}
+	if !reflect.DeepEqual(stub.deletes, []string{"feiq:10.22.111.26"}) {
+		t.Fatalf("deleteConversationCompat feiq calls = %v", stub.deletes)
+	}
+}
+
+// TestProtocolCombinationMatrix walks every online/offline combination of
+// XChat and FeiQ for one IP and verifies the single visible contact, its
+// online state, badge, active channel and outgoing send target.
+func TestProtocolCombinationMatrix(t *testing.T) {
+	const (
+		xID = "xchat-peer-1"
+		fID = "feiq:10.22.111.26"
+	)
+	xPeer := core.PeerView{ID: xID, Name: "XChat好友", Addr: "10.22.111.26:24256", LastSeen: 500}
+	fPeer := feiq.Peer{ID: fID, Name: "飞秋同事", Addr: "10.22.111.26:1425", LastSeen: 100, Client: "feiq"}
+
+	type tc struct {
+		name        string
+		xOnline     bool
+		fOnline     bool
+		wantPeerID  string
+		wantOnline  bool
+		wantBadge   string
+		wantChannel string
+		wantSendCh  string
+		wantSendRaw string
+	}
+	cases := []tc{
+		{"both online uses XChat", true, true, xID, true, "", channelXChat, channelXChat, xID},
+		{"XChat online FeiQ offline", true, false, xID, true, "", channelXChat, channelXChat, xID},
+		{"XChat offline FeiQ online uses FeiQ", false, true, xID, true, "飞秋", channelFeiq, channelFeiq, fID},
+		{"both offline one offline row", false, false, xID, false, "", "", channelXChat, xID},
+	}
+	for _, c := range cases {
+		tp := xPeer
+		tp.Online = c.xOnline
+		fp := fPeer
+		fp.Online = c.fOnline
+		stub := &stubFeiqCompat{
+			status: feiq.Status{Enabled: true, Running: true},
+			snapshot: feiq.Snapshot{
+				Status: feiq.Status{Enabled: true, Running: true, PeerCount: 1},
+				Peers:  []feiq.Peer{fp},
+			},
+		}
+		a := &App{feiq: stub}
+		snap := core.Snapshot{Peers: []core.PeerView{tp}}
+		a.applyFeiqSnapshot(&snap)
+		if len(snap.Peers) != 1 {
+			t.Fatalf("%s: peers = %+v, want exactly one row", c.name, snap.Peers)
+		}
+		got := snap.Peers[0]
+		if got.ID != c.wantPeerID || got.Online != c.wantOnline {
+			t.Fatalf("%s: peer id/online = (%s,%v), want (%s,%v)", c.name, got.ID, got.Online, c.wantPeerID, c.wantOnline)
+		}
+		if badge := a.peerBadge(got.ID); badge != c.wantBadge {
+			t.Fatalf("%s: badge = %q, want %q", c.name, badge, c.wantBadge)
+		}
+		if ch := a.peerChannelOf(got.ID); ch != c.wantChannel {
+			t.Fatalf("%s: channel = %q, want %q", c.name, ch, c.wantChannel)
+		}
+		if ch, raw := a.resolveSendTarget(got.ID); ch != c.wantSendCh || raw != c.wantSendRaw {
+			t.Fatalf("%s: send target = (%s,%s), want (%s,%s)", c.name, ch, raw, c.wantSendCh, c.wantSendRaw)
+		}
+		a.peerByID = map[string]core.PeerView{got.ID: got}
+		if gotOnline := a.chatOnline(got.ID); gotOnline != c.wantOnline {
+			t.Fatalf("%s: chatOnline = %v, want %v", c.name, gotOnline, c.wantOnline)
+		}
+		// Per-message delivery state stays protocol-specific: an XChat pending
+		// message reflects XChat connectivity, not the merged peer's.
+		pending := &model.ChatMessage{ID: "m-out", PeerID: xID, Direction: model.DirectionOut, Kind: model.KindText, Text: "hi", Status: model.TextPending}
+		status, _ := a.textDeliveryStatus(pending)
+		wantStatus := "对方离线，上线后送达"
+		if c.xOnline {
+			wantStatus = "发送中…"
+		}
+		if status != wantStatus {
+			t.Fatalf("%s: pending XChat status = %q, want %q", c.name, status, wantStatus)
+		}
+	}
+
+	// FeiQ-only identities (no XChat peer ever) keep FeiQ identity/badge and
+	// always route to FeiQ; online follows FeiQ connectivity.
+	for _, online := range []bool{true, false} {
+		fp := fPeer
+		fp.Online = online
+		stub := &stubFeiqCompat{
+			status: feiq.Status{Enabled: true, Running: true},
+			snapshot: feiq.Snapshot{
+				Status: feiq.Status{Enabled: true, Running: true, PeerCount: 1},
+				Peers:  []feiq.Peer{fp},
+			},
+		}
+		a := &App{feiq: stub}
+		snap := core.Snapshot{}
+		a.applyFeiqSnapshot(&snap)
+		if len(snap.Peers) != 1 {
+			t.Fatalf("feiq-only online=%v: peers = %+v, want one row", online, snap.Peers)
+		}
+		got := snap.Peers[0]
+		if got.ID != fID || got.Online != online || a.peerBadge(got.ID) != "飞秋" {
+			t.Fatalf("feiq-only online=%v: peer=%+v badge=%q", online, got, a.peerBadge(got.ID))
+		}
+		wantCh := ""
+		if online {
+			wantCh = channelFeiq
+		}
+		if ch := a.peerChannelOf(got.ID); ch != wantCh {
+			t.Fatalf("feiq-only online=%v: channel = %q, want %q", online, ch, wantCh)
+		}
+		if ch, raw := a.resolveSendTarget(got.ID); ch != channelFeiq || raw != fID {
+			t.Fatalf("feiq-only online=%v: send target = (%s,%s), want (%s,%s)", online, ch, raw, channelFeiq, fID)
+		}
+	}
+
+	// Disabled / not-running adapter hides FeiQ peers and history entirely,
+	// leaving only the XChat row (online state follows XChat).
+	stub := &stubFeiqCompat{status: feiq.Status{Enabled: true, Running: false}, snapshot: feiq.Snapshot{
+		Status:   feiq.Status{Enabled: true, Running: false, PeerCount: 1},
+		Peers:    []feiq.Peer{{ID: fID, Name: "飞秋", Addr: "10.22.111.26:1425", Online: true}},
+		Messages: []*model.ChatMessage{{ID: "feiqm-1", PeerID: fID, Kind: model.KindText, Text: "hi"}},
+	}}
+	a := &App{feiq: stub}
+	xp := xPeer
+	xp.Online = true
+	snap := core.Snapshot{Peers: []core.PeerView{xp}}
+	a.applyFeiqSnapshot(&snap)
+	if len(snap.Peers) != 1 || snap.Peers[0].ID != xID || a.peerBadge(xID) != "" || a.peerChannelOf(xID) != channelXChat {
+		t.Fatalf("adapter stopped: peers=%+v badge=%q channel=%q", snap.Peers, a.peerBadge(xID), a.peerChannelOf(xID))
+	}
+	if len(snap.Messages) != 0 {
+		t.Fatalf("adapter stopped leaked feiq messages: %d", len(snap.Messages))
 	}
 }
 

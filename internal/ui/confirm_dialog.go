@@ -330,6 +330,15 @@ func (a *App) performDeleteConversation(peerID string) {
 
 func (a *App) performDeleteOfflineContact(peerID string) {
 	name := a.peerName(peerID)
+	// A merged contact is offline only while every protocol alias is offline.
+	for _, rawID := range a.peerAliases[peerID] {
+		if a.rawViewOnline(rawID) {
+			a.refreshData(false)
+			a.invalidateAll()
+			walk.MsgBox(a.mw, "无法删除好友", "对方当前在线，只能删除离线好友。请等对方离线后再试。", walk.MsgBoxOK|walk.MsgBoxIconInformation)
+			return
+		}
+	}
 	n, err := a.svc.DeleteOfflineContact(peerID)
 	if err != nil {
 		var msg string
@@ -345,6 +354,18 @@ func (a *App) performDeleteOfflineContact(peerID string) {
 		}
 		walk.MsgBox(a.mw, "无法删除好友", msg, walk.MsgBoxOK|walk.MsgBoxIconWarning)
 		return
+	}
+	// Remove hidden FeiQ aliases (history + peer entry) so the deleted friend
+	// does not immediately reappear as a FeiQ-only contact.
+	for _, rawID := range a.peerAliases[peerID] {
+		if !a.isFeiqPeer(rawID) || a.feiq == nil {
+			continue
+		}
+		if fn, ferr := a.feiq.ForgetOfflinePeer(rawID); ferr != nil {
+			slog.Warn("feiq forgot offline peer failed", "peer", rawID, "err", ferr)
+		} else {
+			n += fn
+		}
 	}
 	a.closeChatMenu()
 	a.closeAvatarMenu()

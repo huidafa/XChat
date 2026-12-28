@@ -205,7 +205,7 @@ func (a *App) syncChatSelection() {
 		return
 	}
 	m := a.msgByID[a.selMsgID]
-	if m == nil || m.Recalled || m.PeerID != a.selectedPeer {
+	if m == nil || m.Recalled || a.displayPeerID(m.PeerID) != a.selectedPeer {
 		a.selMsgID = ""
 		a.selAnchor, a.selStart, a.selEnd = 0, 0, 0
 		a.selDragging = false

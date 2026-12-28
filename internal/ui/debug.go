@@ -409,6 +409,9 @@ func (a *App) StartAutomation() {
 							break
 						}
 					}
+					if badge == "" && a.selectedPeer != "" {
+						badge = a.peerBadge(a.selectedPeer)
+					}
 					logf("feiq-state: enabled=%v running=%v port=%d lastError=%q peers=%d online=%d startupWarned=%v startupPromptShown=%v promptDismissed=%v notifyTitle=%q notifyBody=%q",
 						st.Enabled, st.Running, st.Port, st.LastError, st.PeerCount, st.OnlineCount, a.feiqStartupWarned, a.feiqStartupPromptShown, a.feiq.StartupPromptDismissed(), a.lastNotifyTitle, a.lastNotifyBody)
 					logf("feiq-state: uiPeers=%d uiBadge=%q uiSelected=%q uiMessages=%d", len(fs.Peers), badge, a.selectedPeer, len(fs.Messages))
@@ -806,6 +809,7 @@ func (a *App) StartAutomation() {
 						len(a.filtered), a.svc.Self().Name, a.svc.Store().Config().NicknameSet)
 					for _, p := range a.peers {
 						logf("data-state: peer=%q id=%s online=%v msgs=%d", p.Name, p.ID, p.Online, len(a.messagesByPeer[p.ID]))
+						logf("data-state: merged id=%s aliases=%v channel=%q badge=%q", p.ID, a.peerAliases[p.ID], a.peerChannelOf(p.ID), a.peerBadge(p.ID))
 					}
 				})
 				time.Sleep(150 * time.Millisecond)

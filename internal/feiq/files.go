@@ -1439,6 +1439,37 @@ func (e *Engine) DeleteConversation(peerID string) (int, error) {
 	return count, nil
 }
 
+// ForgetOfflinePeer removes an offline peer entry together with its
+// conversation, so the merged contact disappears just like deleting an
+// offline XChat friend. Online peers are refused; a peer that reconnects later
+// reappears through normal discovery.
+func (e *Engine) ForgetOfflinePeer(peerID string) (int, error) {
+	ip, ok := peerIPFromID(peerID)
+	if !ok {
+		return 0, errors.New("飞秋对端无效")
+	}
+	peerID = PeerIDPrefix + ip
+	e.mu.Lock()
+	if e.running {
+		if ps := e.peers[ip]; ps != nil && ps.online {
+			e.mu.Unlock()
+			return 0, errors.New("对方当前在线，只能删除离线好友")
+		}
+	}
+	e.mu.Unlock()
+	n, err := e.DeleteConversation(peerID)
+	if err != nil {
+		return n, err
+	}
+	e.mu.Lock()
+	if ps := e.peers[ip]; ps != nil && (!e.running || !ps.online) {
+		delete(e.peers, ip)
+	}
+	e.mu.Unlock()
+	e.signal()
+	return n, nil
+}
+
 // hasActiveForPeerLocked reports whether any message of peerID currently has
 // bytes moving. Caller holds e.mu.
 func (e *Engine) hasActiveForPeerLocked(peerID string) bool {

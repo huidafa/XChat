@@ -29,14 +29,21 @@ type FeiqCompat interface {
 	RetryFile(string) error
 	MarkRead(string)
 	DeleteConversation(string) (int, error)
+	ForgetOfflinePeer(string) (int, error)
 	SetNickname(string) error
 	StartupPromptDismissed() bool
 	DismissStartupPrompt() error
 	ResetForFactory() error
 }
 
-func (a *App) isFeiqPeer(peerID string) bool {
+// isFeiqPeerID reports whether peerID belongs to the FeiQ compatibility
+// channel namespace.
+func isFeiqPeerID(peerID string) bool {
 	return strings.HasPrefix(peerID, feiq.PeerIDPrefix)
+}
+
+func (a *App) isFeiqPeer(peerID string) bool {
+	return isFeiqPeerID(peerID)
 }
 
 func (a *App) isFeiqMessage(msgID string) bool {
@@ -72,58 +79,48 @@ func peerAddrIP(addr string) string {
 	return strings.ToLower(host)
 }
 
-// onlineXChatIPs collects the IPs that currently have an online XChat peer.
-func onlineXChatIPs(peers []core.PeerView) map[string]bool {
-	ips := make(map[string]bool)
-	for _, p := range peers {
-		if !p.Online {
-			continue
-		}
-		if ip := peerAddrIP(p.Addr); ip != "" {
-			ips[ip] = true
-		}
-	}
-	return ips
-}
-
 // applyFeiqSnapshot merges the optional compatibility channel into the regular
 // XChat snapshot at the view layer only. Core contacts, PEX, QUIC endpoints and
-// history files are deliberately never touched.
+// history files are deliberately never touched. Peers and messages are folded
+// into one display contact per IP (see peer_merge.go) so an address with both
+// protocols never shows duplicate contacts, online or offline.
 func (a *App) applyFeiqSnapshot(snap *core.Snapshot) {
-	a.peerClient = make(map[string]string)
-	if a.feiq == nil {
-		return
-	}
-	fs := a.feiq.Snapshot()
-	// Expose the compatibility peer/history only while the adapter is actually
-	// running. A disabled module or a failed bind must not leave a phantom
-	// contact in XChat's list; the settings card/dialog carries the error.
-	if !fs.Status.Enabled || !fs.Status.Running {
-		return
-	}
-	// One IP, one contact: while an XChat peer is online for an address, the
-	// FeiQ peer for the same address stays hidden and chat goes over XChat.
-	// The FeiQ peer (and its history) only shows up when XChat is offline for
-	// that address — i.e. when FeiQ is the only online protocol.
-	xchatOnline := onlineXChatIPs(snap.Peers)
-	for _, p := range fs.Peers {
-		if xchatOnline[peerAddrIP(p.Addr)] {
-			continue
+	xchatPeers := append([]core.PeerView(nil), snap.Peers...)
+	feiqPeers := make([]core.PeerView, 0)
+	feiqLabels := make(map[string]string)
+	if a.feiq != nil {
+		fs := a.feiq.Snapshot()
+		// Expose the compatibility peer/history only while the adapter is
+		// actually running. A disabled module or a failed bind must not leave a
+		// phantom contact in XChat's list; the settings card/dialog carries
+		// the error.
+		if fs.Status.Enabled && fs.Status.Running {
+			for _, p := range fs.Peers {
+				name := strings.TrimSpace(p.Name)
+				if name == "" {
+					name = "飞秋对端"
+				}
+				feiqPeers = append(feiqPeers, core.PeerView{
+					ID:       p.ID,
+					Name:     name,
+					Addr:     p.Addr,
+					LastSeen: p.LastSeen,
+					Online:   p.Online,
+				})
+				feiqLabels[p.ID] = a.feiqBadgeLabel(p.Client)
+			}
+			if len(fs.Messages) > 0 {
+				snap.Messages = append(snap.Messages, fs.Messages...)
+			}
 		}
-		name := strings.TrimSpace(p.Name)
-		if name == "" {
-			name = "飞秋对端"
-		}
-		snap.Peers = append(snap.Peers, core.PeerView{
-			ID:       p.ID,
-			Name:     name,
-			Addr:     p.Addr,
-			LastSeen: p.LastSeen,
-			Online:   p.Online,
-		})
-		a.peerClient[p.ID] = a.feiqBadgeLabel(p.Client)
 	}
-	snap.Messages = append(snap.Messages, fs.Messages...)
+	merged := mergePeersByIP(xchatPeers, feiqPeers, feiqLabels)
+	snap.Peers = merged.peers
+	a.peerClient = merged.badges
+	a.peerAliases = merged.aliases
+	a.aliasToDisplay = merged.aliasToDisplay
+	a.rawPeerByID = merged.rawByID
+	a.peerChannel = merged.channel
 }
 
 func (a *App) peerBadge(peerID string) string {
@@ -155,26 +152,34 @@ func (a *App) drainFeiqEvents() {
 }
 
 func (a *App) sendTextCompat(peerID, text string) error {
-	if !a.isFeiqPeer(peerID) {
-		_, err := a.svc.SendText(peerID, text)
+	channel, rawID := a.resolveSendTarget(peerID)
+	if channel == channelFeiq {
+		if a.feiq == nil {
+			return fmt.Errorf("飞秋兼容未启用，无法发送。")
+		}
+		_, err := a.feiq.SendText(rawID, text)
 		return err
 	}
-	if a.feiq == nil {
-		return fmt.Errorf("飞秋兼容未启用，无法发送。")
+	if a.svc == nil {
+		return fmt.Errorf("发送失败：服务未就绪。")
 	}
-	_, err := a.feiq.SendText(peerID, text)
+	_, err := a.svc.SendText(rawID, text)
 	return err
 }
 
 func (a *App) sendFilesCompat(peerID string, paths []string) error {
-	if !a.isFeiqPeer(peerID) {
-		_, err := a.svc.SendFiles(peerID, paths)
+	channel, rawID := a.resolveSendTarget(peerID)
+	if channel == channelFeiq {
+		if a.feiq == nil {
+			return fmt.Errorf("飞秋兼容未启用，无法发送文件。")
+		}
+		_, err := a.feiq.SendFiles(rawID, paths)
 		return err
 	}
-	if a.feiq == nil {
-		return fmt.Errorf("飞秋兼容未启用，无法发送文件。")
+	if a.svc == nil {
+		return fmt.Errorf("发送失败：服务未就绪。")
 	}
-	_, err := a.feiq.SendFiles(peerID, paths)
+	_, err := a.svc.SendFiles(rawID, paths)
 	return err
 }
 
@@ -182,14 +187,26 @@ func (a *App) markReadCompat(peerID string) {
 	if peerID == "" {
 		return
 	}
-	if a.isFeiqPeer(peerID) {
+	// A merged contact marks every protocol alias read so both XChat and FeiQ
+	// unread counters clear together.
+	if aliases := a.peerAliases[peerID]; len(aliases) > 0 {
+		for _, rawID := range aliases {
+			a.markReadRaw(rawID)
+		}
+		return
+	}
+	a.markReadRaw(peerID)
+}
+
+func (a *App) markReadRaw(rawPeerID string) {
+	if a.isFeiqPeer(rawPeerID) {
 		if a.feiq != nil {
-			a.feiq.MarkRead(peerID)
+			a.feiq.MarkRead(rawPeerID)
 		}
 		return
 	}
 	if a.svc != nil {
-		a.svc.MarkRead(peerID)
+		a.svc.MarkRead(rawPeerID)
 	}
 }
 
@@ -221,13 +238,46 @@ func (a *App) retryFileCompat(msgID string) error {
 }
 
 func (a *App) deleteConversationCompat(peerID string) (int, error) {
-	if !a.isFeiqPeer(peerID) {
-		return a.svc.DeleteConversationHistory(peerID)
+	aliases := a.peerAliases[peerID]
+	if len(aliases) == 0 {
+		aliases = []string{peerID}
 	}
-	if a.feiq == nil {
-		return 0, fmt.Errorf("飞秋兼容未启用。")
+	xchatIDs := make([]string, 0, len(aliases))
+	feiqIDs := make([]string, 0, len(aliases))
+	for _, rawID := range aliases {
+		if a.isFeiqPeer(rawID) {
+			feiqIDs = append(feiqIDs, rawID)
+		} else {
+			xchatIDs = append(xchatIDs, rawID)
+		}
 	}
-	return a.feiq.DeleteConversation(peerID)
+	// XChat first: a running XChat transfer aborts before FeiQ history is
+	// touched, keeping a single merged conversation deletion atomic enough.
+	total := 0
+	for _, rawID := range xchatIDs {
+		if a.svc == nil {
+			continue
+		}
+		n, err := a.svc.DeleteConversationHistory(rawID)
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	for _, rawID := range feiqIDs {
+		if a.feiq == nil {
+			if len(xchatIDs) == 0 {
+				return total, fmt.Errorf("飞秋兼容未启用。")
+			}
+			continue
+		}
+		n, err := a.feiq.DeleteConversation(rawID)
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
 }
 
 func (a *App) feiqSendAvailable() bool {

@@ -50,6 +50,9 @@ func (f *fakeFeiqCompat) MarkRead(string) {}
 func (f *fakeFeiqCompat) DeleteConversation(string) (int, error) {
 	return 0, errors.New("fake: DeleteConversation not used")
 }
+func (f *fakeFeiqCompat) ForgetOfflinePeer(string) (int, error) {
+	return 0, errors.New("fake: ForgetOfflinePeer not used")
+}
 func (f *fakeFeiqCompat) SetNickname(string) error {
 	return errors.New("fake: SetNickname not used")
 }

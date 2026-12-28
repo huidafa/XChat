@@ -69,9 +69,10 @@ func (a *App) windowIsForeground() bool {
 }
 
 // viewingPeer reports whether the conversation is genuinely on screen: the
-// main window is foreground and not minimised, and this peer is selected.
+// main window is foreground and not minimised, and this peer (or any protocol
+// alias merged into it) is selected.
 func (a *App) viewingPeer(peerID string) bool {
-	if a == nil || peerID == "" || a.selectedPeer != peerID {
+	if a == nil || peerID == "" || a.selectedPeer != a.displayPeerID(peerID) {
 		return false
 	}
 	// The contact book shows the profile card rather than the chat, so a

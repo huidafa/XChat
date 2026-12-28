@@ -69,6 +69,9 @@ func (a *App) chatOnline(peerID string) bool {
 	if p, ok := a.peerByID[peerID]; ok {
 		return p.Online
 	}
+	if p, ok := a.rawPeerByID[peerID]; ok {
+		return p.Online
+	}
 	return false
 }
 
@@ -447,7 +450,7 @@ func outgoingStatusRect(bubble walk.Rectangle, statusWidth, viewWidth int) walk.
 func (a *App) textDeliveryStatus(m *model.ChatMessage) (string, walk.Color) {
 	switch m.Status {
 	case model.TextPending:
-		if a.chatOnline(m.PeerID) {
+		if a.protocolPeerOnline(m.PeerID) {
 			return "发送中…", colTextMute
 		}
 		return "对方离线，上线后送达", colTextMute
