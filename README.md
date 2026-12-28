@@ -73,7 +73,7 @@ XChat 是一个单文件便携的 Windows 局域网即时通信工具。两台�
 # 要求 Go 1.26+（开发环境为 Go 1.27.x），无需 CGO / gcc
 go mod download
 go test ./...
-.\build.ps1 -Version 0.1.0
+.\build.ps1 -Version 0.1.1
 # 产物：dist\XChat.exe
 ```
 
@@ -166,7 +166,7 @@ go test ./...
 ```powershell
 go test ./... -count=1
 go vet ./...
-.\build.ps1 -Version 0.1.0
+.\build.ps1 -Version 0.1.1
 ```
 
 - `internal/core` 集成测试会在回环地址启动多个真实 QUIC 节点，覆盖发现、PEX、文字、离线消息、文件直传/续传、撤回、并发与持久化等。

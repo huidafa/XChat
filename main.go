@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	version   = "0.1.0"
+	version   = "0.1.1"
 	buildTime = "" // set by build.ps1 (-X main.buildTime=...), RFC3339 local time
 )
 

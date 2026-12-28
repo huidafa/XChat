@@ -94,7 +94,7 @@ func formatAboutRuntime() string {
 func (a *App) aboutInfo() aboutInfo {
 	version := strings.TrimSpace(a.version)
 	if version == "" {
-		version = "0.1.0"
+		version = "0.1.1"
 	}
 	dataDir := strings.TrimSpace(a.dataDir)
 	if dataDir == "" {

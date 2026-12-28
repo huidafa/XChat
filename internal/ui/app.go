@@ -226,7 +226,7 @@ func NewAppWithOptions(svc *core.Service, opts Options) (*App, error) {
 		shotThumbs:       newShotThumbCache(),
 	}
 	if strings.TrimSpace(opts.Version) == "" {
-		opts.Version = "0.1.0"
+		opts.Version = "0.1.1"
 	}
 	a.version = strings.TrimSpace(opts.Version)
 	a.buildTime = strings.TrimSpace(opts.BuildTime)
